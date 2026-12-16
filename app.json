@@ -75,6 +75,7 @@
       "expo-dev-client",
       "expo-audio",
       "./plugins/fix-ios-fmt-cxx",
+      "./plugins/ios-pods-compat",
       "./plugins/force-browser-version"
     ],
     "extra": {
