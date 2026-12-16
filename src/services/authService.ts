@@ -443,11 +443,18 @@ async function loadStoredData() {
 /**
  * Esegue il logout dell'utente rimuovendo tutti i dati di autenticazione
  */
+// Preferenze del dispositivo, non dell'account: restano dopo il logout
+// (altrimenti si rivedono carosello di benvenuto e richiesta notifiche).
+const DEVICE_STORAGE_KEYS: string[] = [
+  STORAGE_KEYS.BASE_URL,
+  STORAGE_KEYS.WELCOME_CAROUSEL_COMPLETED,
+  STORAGE_KEYS.NOTIFICATION_PERMISSION_ASKED,
+];
+
 async function logout() {
   try {
-    for (const key in STORAGE_KEYS) {
-      await AsyncStorage.removeItem(STORAGE_KEYS[key]);
-    }
+    const accountKeys = Object.values(STORAGE_KEYS).filter(key => !DEVICE_STORAGE_KEYS.includes(key));
+    await AsyncStorage.multiRemove(accountKeys);
     // Rimuovi anche task, categorie e modifiche offline dell'utente: altrimenti chi accede
     // con un altro account sullo stesso dispositivo vedrebbe i dati precedenti (serviti dalla
     // cache) e le modifiche offline in coda verrebbero inviate sul nuovo account
@@ -492,11 +499,18 @@ export async function getValidToken(): Promise<string | null> {
  *
  * @returns {Promise<Object>} Un oggetto che indica se l'utente è autenticato dopo eventuali tentativi di refresh
  */
+let legacyPasswordPurged = false;
+
 async function checkAndRefreshAuth(): Promise<{
   isAuthenticated: boolean;
   message: string;
   needsLogin: boolean;
 }> {
+  if (!legacyPasswordPurged) {
+    // Versioni precedenti salvavano la password in chiaro: non serve e non deve restare sul dispositivo
+    legacyPasswordPurged = true;
+    AsyncStorage.removeItem(STORAGE_KEYS.USER_PASSWORD).catch(() => undefined);
+  }
   try {
     const authStatus = await check_login();
 
