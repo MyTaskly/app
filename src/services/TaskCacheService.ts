@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Task } from './taskService';
 import { STORAGE_KEYS } from '../constants/authConstants';
+import { emitTaskDeleted } from '../utils/eventEmitter';
 
 // Estendi STORAGE_KEYS per includere le nuove chiavi
 export const CACHE_KEYS = {
@@ -38,6 +39,8 @@ class TaskCacheService {
   private static instance: TaskCacheService;
   private currentCacheVersion = 1;
   private saveQueue: Promise<void> = Promise.resolve(); // Queue to serialize concurrent saves
+  // Coda separata per serializzare le letture-modifica-scrittura della coda offline
+  private offlineQueue: Promise<void> = Promise.resolve();
   
   // In-memory cache per evitare letture ripetute da AsyncStorage
   private memoryCache: { tasks: Task[]; categories: Category[]; timestamp: number } | null = null;
@@ -114,7 +117,7 @@ class TaskCacheService {
       // Verifica la versione della cache
       if (cache.version !== this.currentCacheVersion) {
         console.log('[CACHE] Versione cache obsoleta, pulizia...');
-        await this.clearCache();
+        await this.clearCache(false);
         return [];
       }
 
@@ -171,14 +174,59 @@ class TaskCacheService {
     }
   }
 
+  // Esegue fn in modo esclusivo sulla coda di salvataggio della cache task.
+  // Tutte le operazioni leggi-modifica-scrivi devono passare da qui, altrimenti due
+  // aggiornamenti concorrenti leggono la stessa cache e l'ultimo sovrascrive il primo.
+  // NB: dentro fn NON chiamare saveTasks() (deadlock): usare _saveTasksImpl().
+  private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.saveQueue.then(fn);
+    this.saveQueue = result.then(
+      () => undefined,
+      error => {
+        console.error('[CACHE] Errore nel salvataggio in cache (queued):', error);
+      }
+    );
+    return result;
+  }
+
+  // Esegue fn in modo esclusivo sulla coda delle modifiche offline
+  private runOfflineExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.offlineQueue.then(fn);
+    this.offlineQueue = result.then(
+      () => undefined,
+      error => {
+        console.error('[CACHE] Errore nella coda modifiche offline:', error);
+      }
+    );
+    return result;
+  }
+
   // Salva i task nella cache (serialized via promise queue to prevent data loss)
   async saveTasks(tasks: Task[], categories: Category[] = []): Promise<void> {
     // Chain onto the save queue so concurrent calls execute sequentially
     // instead of being silently dropped
-    this.saveQueue = this.saveQueue.then(() => this._saveTasksImpl(tasks, categories)).catch(error => {
-      console.error('[CACHE] Errore nel salvataggio in cache (queued):', error);
+    return this.runExclusive(() => this._saveTasksImpl(tasks, categories)).catch(() => undefined);
+  }
+
+  // Salva uno snapshot completo ricevuto dal server preservando i task creati offline
+  // (ID temporaneo "temp_...") ancora in attesa di essere inviati: altrimenti sparirebbero
+  // dalla cache e dalla UI fino al successivo sync.
+  async saveServerSnapshot(tasks: Task[], categories: Category[] = []): Promise<Task[]> {
+    const pendingTempIds = await this.getPendingCreateTempIds();
+    return this.runExclusive(async () => {
+      let merged = tasks;
+      if (pendingTempIds.size > 0) {
+        const { tasks: currentTasks } = await this._getCachedTasksRaw();
+        const pendingLocal = currentTasks.filter(task =>
+          pendingTempIds.has(String(task.id)) || pendingTempIds.has(String(task.task_id))
+        );
+        if (pendingLocal.length > 0) {
+          merged = [...tasks, ...pendingLocal];
+        }
+      }
+      await this._saveTasksImpl(merged, categories);
+      return merged;
     });
-    return this.saveQueue;
   }
 
   // Internal implementation of saveTasks (runs serialized via queue)
@@ -200,9 +248,7 @@ class TaskCacheService {
         removedTasks.forEach(removedTask => {
           console.log(`[CACHE] Task rimosso: "${removedTask.title}" (ID: ${removedTask.task_id || removedTask.id})`);
           // Emetti evento per notificare la rimozione del task fantasma
-          import('../utils/eventEmitter').then(({ emitTaskDeleted }) => {
-            emitTaskDeleted(removedTask.task_id || removedTask.id);
-          });
+          emitTaskDeleted(removedTask.task_id || removedTask.id);
         });
       }
       
@@ -249,9 +295,6 @@ class TaskCacheService {
         console.warn(`[CACHE] ⚠️ ATTENZIONE: Tentativo di salvare task "${updatedTask.title}" senza categoria!`);
       }
 
-      const cachedTasks = await this.getCachedTasks();
-      console.log(`[CACHE] Task totali in cache prima dell'update: ${cachedTasks.length}`);
-
       // IMPORTANTE: Rimuovi TUTTI i task con lo stesso ID per evitare duplicati
       const taskId = updatedTask.task_id || updatedTask.id;
       const tempId = (updatedTask as any).tempId;
@@ -264,18 +307,29 @@ class TaskCacheService {
         return;
       }
 
-      // Filtra via tutti i task che matchano l'ID corrente
-      let filteredTasks = cachedTasks.filter(task => {
-        const isMatch =
-          (taskId && task.task_id && task.task_id === taskId) ||
-          (taskId && task.id && task.id === taskId) ||
-          (tempId && (task.id === tempId || task.task_id === tempId));
+      await this.runExclusive(async () => {
+        const { tasks: cachedTasks, categories } = await this._getCachedTasksRaw();
+        console.log(`[CACHE] Task totali in cache prima dell'update: ${cachedTasks.length}`);
 
-        if (isMatch) {
-          console.log(`[CACHE] 🗑️ Rimosso duplicato task: "${task.title}" (ID: ${task.task_id || task.id}, status: ${task.status})`);
-        }
+        // Versione attuale del task in cache: i campi non presenti nell'aggiornamento
+        // (es. aggiornamenti parziali come { id, status }) vengono preservati
+        let existingTask: Task | undefined;
 
-        return !isMatch;
+        // Filtra via tutti i task che matchano l'ID corrente
+        let filteredTasks = cachedTasks.filter(task => {
+          const isMatch =
+            (taskId && task.task_id && String(task.task_id) === String(taskId)) ||
+            (taskId && task.id && String(task.id) === String(taskId)) ||
+            (tempId && (task.id === tempId || task.task_id === tempId));
+
+          if (isMatch) {
+            console.log(`[CACHE] 🗑️ Rimosso duplicato task: "${task.title}" (ID: ${task.task_id || task.id}, status: ${task.status})`);
+            if (!existingTask) {
+              existingTask = task;
+            }
+          }
+
+          return !isMatch;
       });
 
       console.log(`[CACHE] Task rimanenti dopo filtro: ${filteredTasks.length}`);
@@ -303,12 +357,12 @@ class TaskCacheService {
       // Rimuovi il tempId prima di salvare definitivamente
       const { tempId: _, ...cleanedTask } = updatedTask as any;
 
-      // Aggiungi il task aggiornato (ora unico)
-      filteredTasks.push(cleanedTask);
+      // Aggiungi il task aggiornato (ora unico), unito alla versione già in cache
+      filteredTasks.push(existingTask ? { ...existingTask, ...cleanedTask } : cleanedTask);
       console.log(`[CACHE] ✅ Task aggiornato e salvato (totale duplicati rimossi: ${cachedTasks.length - filteredTasks.length + 1})`);
 
-      const categories = await this.getCachedCategories();
-      await this.saveTasks(filteredTasks, categories);
+      await this._saveTasksImpl(filteredTasks, categories);
+      });
     } catch (error) {
       console.error('[CACHE] Errore nell\'aggiornamento task in cache:', error);
     }
@@ -317,13 +371,13 @@ class TaskCacheService {
   // Rimuovi task dalla cache
   async removeTaskFromCache(taskId: string | number): Promise<void> {
     try {
-      const cachedTasks = await this.getCachedTasks();
-      const filteredTasks = cachedTasks.filter(task =>
-        task.task_id !== taskId && task.id !== taskId
-      );
-
-      const categories = await this.getCachedCategories();
-      await this.saveTasks(filteredTasks, categories);
+      await this.runExclusive(async () => {
+        const { tasks: cachedTasks, categories } = await this._getCachedTasksRaw();
+        const filteredTasks = cachedTasks.filter(task =>
+          String(task.task_id) !== String(taskId) && String(task.id) !== String(taskId)
+        );
+        await this._saveTasksImpl(filteredTasks, categories);
+      });
     } catch (error) {
       console.error('[CACHE] Errore nella rimozione task dalla cache:', error);
     }
@@ -332,18 +386,18 @@ class TaskCacheService {
   // Rimuovi categoria dalla cache (per ID, con fallback su nome)
   async removeCategoryFromCache(categoryId: string | number, categoryName?: string): Promise<void> {
     try {
-      const cachedTasks = await this.getCachedTasks();
-      const cachedCategories = await this.getCachedCategories();
+      await this.runExclusive(async () => {
+        const { tasks: cachedTasks, categories: cachedCategories } = await this._getCachedTasksRaw();
 
-      // Filtra le categorie per rimuovere quella eliminata (match per ID)
-      const filteredCategories = cachedCategories.filter(category => {
-        // Prima prova a matchare per category_id o id
-        const catId = category.category_id ?? category.id;
-        if (catId !== undefined && catId !== null) {
-          return String(catId) !== String(categoryId);
-        }
-        // Fallback su nome solo se non c'è ID
-        return categoryName ? category.name !== categoryName : true;
+        // Filtra le categorie per rimuovere quella eliminata (match per ID)
+        const filteredCategories = cachedCategories.filter(category => {
+          // Prima prova a matchare per category_id o id
+          const catId = category.category_id ?? category.id;
+          if (catId !== undefined && catId !== null) {
+            return String(catId) !== String(categoryId);
+          }
+          // Fallback su nome solo se non c'è ID
+          return categoryName ? category.name !== categoryName : true;
       });
 
       // Trova il nome della categoria rimossa per filtrare i task associati
@@ -362,8 +416,9 @@ class TaskCacheService {
         ? cachedTasks.filter(task => task.category_name !== removedCategoryName)
         : cachedTasks;
 
-      await this.saveTasks(filteredTasks, filteredCategories);
+      await this._saveTasksImpl(filteredTasks, filteredCategories);
       console.log(`[CACHE] Categoria ID "${categoryId}" (${removedCategoryName || 'nome sconosciuto'}) rimossa dalla cache`);
+      });
     } catch (error) {
       console.error('[CACHE] Errore nella rimozione categoria dalla cache:', error);
     }
@@ -383,14 +438,80 @@ class TaskCacheService {
   // Salva una modifica offline per la sincronizzazione futura
   async saveOfflineChange(change: OfflineChange): Promise<void> {
     try {
-      const existingChanges = await this.getOfflineChanges();
-      existingChanges.push(change);
-      
-      await AsyncStorage.setItem(CACHE_KEYS.OFFLINE_CHANGES, JSON.stringify(existingChanges));
+      await this.runOfflineExclusive(async () => {
+        const existingChanges = await this.getOfflineChanges();
+        existingChanges.push(change);
+
+        await AsyncStorage.setItem(CACHE_KEYS.OFFLINE_CHANGES, JSON.stringify(existingChanges));
+      });
       console.log('[CACHE] Modifica offline salvata:', change.type, change.entityType);
     } catch (error) {
       console.error('[CACHE] Errore nel salvataggio modifica offline:', error);
     }
+  }
+
+  // Rimuove dalla coda le modifiche già processate (per ID) leggendo la coda ATTUALE,
+  // così le modifiche aggiunte nel frattempo non vengono perse. Se idMap è fornita,
+  // gli ID temporanei delle modifiche rimanenti vengono sostituiti con quelli del server.
+  async removeOfflineChanges(changeIds: string[], idMap?: Map<string, string | number>): Promise<void> {
+    await this.runOfflineExclusive(async () => {
+      const toRemove = new Set(changeIds);
+      const remaining = (await this.getOfflineChanges())
+        .filter(change => !toRemove.has(change.id))
+        .map(change => {
+          if (!idMap || idMap.size === 0 || !change.data) return change;
+          const currentId = String(change.data.id ?? change.data.task_id);
+          if (!idMap.has(currentId)) return change;
+          const serverId = idMap.get(currentId)!;
+          return { ...change, data: { ...change.data, id: serverId, task_id: serverId } };
+        });
+
+      if (remaining.length > 0) {
+        await AsyncStorage.setItem(CACHE_KEYS.OFFLINE_CHANGES, JSON.stringify(remaining));
+      } else {
+        await AsyncStorage.removeItem(CACHE_KEYS.OFFLINE_CHANGES);
+      }
+    });
+  }
+
+  // Rimuove tutte le modifiche offline pendenti relative a un task (per ID o tempId).
+  // Restituisce true se tra queste c'era la CREATE (il task non esiste ancora sul server).
+  async removePendingChangesForTask(taskId: string | number): Promise<boolean> {
+    return this.runOfflineExclusive(async () => {
+      const id = String(taskId);
+      const changes = await this.getOfflineChanges();
+      let hadPendingCreate = false;
+      const remaining = changes.filter(change => {
+        if (change.entityType !== 'TASK' || !change.data) return true;
+        const matches =
+          String(change.data.tempId) === id ||
+          String(change.data.id) === id ||
+          String(change.data.task_id) === id;
+        if (matches && change.type === 'CREATE') {
+          hadPendingCreate = true;
+        }
+        return !matches;
+      });
+
+      if (remaining.length !== changes.length) {
+        if (remaining.length > 0) {
+          await AsyncStorage.setItem(CACHE_KEYS.OFFLINE_CHANGES, JSON.stringify(remaining));
+        } else {
+          await AsyncStorage.removeItem(CACHE_KEYS.OFFLINE_CHANGES);
+        }
+      }
+      return hadPendingCreate;
+    });
+  }
+
+  // ID temporanei dei task creati offline e non ancora inviati al server
+  async getPendingCreateTempIds(): Promise<Set<string>> {
+    const changes = await this.getOfflineChanges();
+    return new Set(
+      changes
+        .filter(change => change.type === 'CREATE' && change.entityType === 'TASK' && change.data?.tempId)
+        .map(change => String(change.data.tempId))
+    );
   }
 
   // Ottieni tutte le modifiche offline pendenti
@@ -425,15 +546,20 @@ class TaskCacheService {
     }
   }
 
-  // Pulisci completamente la cache
-  async clearCache(): Promise<void> {
+  // Pulisci completamente la cache.
+  // includeOfflineChanges=false mantiene la coda delle modifiche non ancora sincronizzate
+  // (da usare per i semplici "refresh": cancellarla significa perdere i dati dell'utente)
+  async clearCache(includeOfflineChanges: boolean = true): Promise<void> {
     try {
-      await AsyncStorage.multiRemove([
+      const keys = [
         CACHE_KEYS.TASKS_CACHE,
         CACHE_KEYS.CATEGORIES_CACHE,
         CACHE_KEYS.LAST_SYNC_TIMESTAMP,
-        CACHE_KEYS.OFFLINE_CHANGES
-      ]);
+      ];
+      if (includeOfflineChanges) {
+        keys.push(CACHE_KEYS.OFFLINE_CHANGES);
+      }
+      await AsyncStorage.multiRemove(keys);
       // Invalida memory cache
       this.invalidateMemoryCache();
       console.log('[CACHE] Cache completamente pulita');
@@ -454,7 +580,8 @@ class TaskCacheService {
 
       if (corruptedTasks.length > 0) {
         console.log(`[CACHE] 🔧 Trovati ${corruptedTasks.length} task senza categoria, pulizia cache...`);
-        await this.clearCache();
+        // Mantieni le modifiche offline: verranno comunque inviate al prossimo sync
+        await this.clearCache(false);
         return true; // Indica che la cache è stata pulita
       }
       return false; // Indica che la cache è ok
@@ -513,28 +640,28 @@ class TaskCacheService {
     try {
       console.log(`[CACHE] 🧹 Forzando rimozione task dalla cache: ${taskIdentifier}`);
       
-      const cachedTasks = await this.getCachedTasks();
-      const initialCount = cachedTasks.length;
-      
-      const filteredTasks = cachedTasks.filter(task => {
-        const taskId = task.task_id || task.id;
-        const matches = taskId === taskIdentifier || task.title === taskIdentifier;
-        if (matches) {
-          console.log(`[CACHE] ❌ Rimosso task forzatamente: "${task.title}" (ID: ${taskId})`);
+      const removedCount = await this.runExclusive(async () => {
+        const { tasks: cachedTasks, categories } = await this._getCachedTasksRaw();
+        const filteredTasks = cachedTasks.filter(task => {
+          const taskId = task.task_id || task.id;
+          const matches = taskId === taskIdentifier || task.title === taskIdentifier;
+          if (matches) {
+            console.log(`[CACHE] ❌ Rimosso task forzatamente: "${task.title}" (ID: ${taskId})`);
+          }
+          return !matches;
+        });
+        if (filteredTasks.length < cachedTasks.length) {
+          await this._saveTasksImpl(filteredTasks, categories);
         }
-        return !matches;
+        return cachedTasks.length - filteredTasks.length;
       });
 
-      if (filteredTasks.length < initialCount) {
-        const categories = await this.getCachedCategories();
-        await this.saveTasks(filteredTasks, categories);
+      if (removedCount > 0) {
         
         // Emetti evento per aggiornare UI
-        import('../utils/eventEmitter').then(({ emitTaskDeleted }) => {
-          emitTaskDeleted(taskIdentifier);
-        });
+        emitTaskDeleted(taskIdentifier);
         
-        console.log(`[CACHE] ✅ Rimozione forzata completata: ${initialCount - filteredTasks.length} task rimossi`);
+        console.log(`[CACHE] ✅ Rimozione forzata completata: ${removedCount} task rimossi`);
         return true;
       } else {
         console.log(`[CACHE] ⚠️ Task con identificatore "${taskIdentifier}" non trovato in cache`);

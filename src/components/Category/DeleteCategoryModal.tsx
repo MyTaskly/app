@@ -42,7 +42,7 @@ const DeleteCategoryModal: React.FC<DeleteCategoryModalProps> = ({
 
           <Text style={styles.message}>
             {t("categories.deleteModal.confirmMessage")}{" "}
-            <Text style={styles.categoryName}>"{categoryName}"</Text>?
+            <Text style={styles.categoryName}>&quot;{categoryName}&quot;</Text>?
           </Text>
           <Text style={styles.subMessage}>
             {t("categories.deleteModal.warningMessage")}

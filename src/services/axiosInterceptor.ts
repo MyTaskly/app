@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { STORAGE_KEYS, API_ENDPOINTS } from '../constants/authConstants';
 import { refreshToken } from './authService';
 import axios from './axiosInstance';
+import eventEmitter from '../utils/eventEmitter';
 
 const API_SECRET_KEY = process.env.EXPO_PUBLIC_API_SECRET_KEY;
 
@@ -10,6 +11,20 @@ const API_SECRET_KEY = process.env.EXPO_PUBLIC_API_SECRET_KEY;
 let isRefreshing = false;
 let failedQueue: any[] = [];
 const MAX_REFRESH_ATTEMPTS = 2;
+
+// Endpoint di autenticazione: un 401 su questi NON deve innescare il refresh del token.
+// In particolare un 401 su /auth/refresh, se messo in coda mentre isRefreshing è true,
+// aspetterebbe la fine del refresh stesso -> deadlock (tutte le richieste restano appese).
+const NO_REFRESH_PATHS = [
+  API_ENDPOINTS.SIGNIN,
+  API_ENDPOINTS.SIGNUP,
+  API_ENDPOINTS.REFRESH,
+  API_ENDPOINTS.GOOGLE_LOGIN,
+  API_ENDPOINTS.GOOGLE_AUTH_URL,
+  API_ENDPOINTS.GOOGLE_CALLBACK,
+];
+const isNoRefreshPath = (url?: string): boolean =>
+  !!url && NO_REFRESH_PATHS.some(path => url.includes(path));
 
 const processQueue = (error: any, token: string | null = null) => {
   failedQueue.forEach(({ resolve, reject }) => {
@@ -147,7 +162,10 @@ axios.interceptors.response.use(
       let bearerToken = null;
       
       // Controlla se il token è nella risposta
-      if (response.data.bearerToken) {
+      // Il server (/auth/login) restituisce il token nel campo "bearer_token"
+      if (response.data.bearer_token) {
+        bearerToken = response.data.bearer_token;
+      } else if (response.data.bearerToken) {
         bearerToken = response.data.bearerToken;
       } else if (response.data.access_token) {
         bearerToken = response.data.access_token;
@@ -171,6 +189,12 @@ axios.interceptors.response.use(
   },
   async (error) => {
     const originalRequest = error.config;
+
+    // Errori senza config (es. richiesta annullata) o su endpoint di autenticazione:
+    // nessun tentativo di refresh
+    if (!originalRequest || isNoRefreshPath(originalRequest.url)) {
+      return Promise.reject(error);
+    }
     
     // Aggiungi un contatore di tentativi di refresh per evitare loop infiniti
     if (!originalRequest._refreshAttempts) {
@@ -237,22 +261,32 @@ axios.interceptors.response.use(
           console.log(`🔄 Tentativo di ripetere richiesta POST ${originalRequest.url} con dati:`, originalRequest.data);
           return axios(originalRequest);
         } else {
-          console.log('❌ Refresh token fallito, pulendo dati di autenticazione');
           processQueue(new Error('Token refresh fallito'), null);
-          
-          // Rimuovi tutti i dati di autenticazione se il refresh fallisce
-          await AsyncStorage.multiRemove([
-            STORAGE_KEYS.BEARER_TOKEN,
-            STORAGE_KEYS.REFRESH_TOKEN,
-            STORAGE_KEYS.LOGIN_TIME,
-            STORAGE_KEYS.BEARER_DURATION,
-            STORAGE_KEYS.REFRESH_DURATION,
-            STORAGE_KEYS.USER_DATA
-          ]);
-          
-          // Qui potresti emettere un evento per reindirizzare al login
-          // eventEmitter.emit("authenticationFailed");
-          
+
+          // Distingui un refresh RIFIUTATO dal server (refresh token mancante/scaduto/non valido)
+          // da un errore temporaneo (rete assente, 5xx): solo nel primo caso la sessione è
+          // davvero terminata. Prima i token venivano cancellati anche per un semplice
+          // problema di rete, sloggando l'utente quando era offline.
+          const refreshStatus = (refreshResult as any).error?.response?.status;
+          const sessionExpired =
+            !(refreshResult as any).error || refreshStatus === 401 || refreshStatus === 403;
+
+          if (sessionExpired) {
+            console.log('❌ Refresh token rifiutato, pulendo dati di autenticazione');
+            await AsyncStorage.multiRemove([
+              STORAGE_KEYS.BEARER_TOKEN,
+              STORAGE_KEYS.REFRESH_TOKEN,
+              STORAGE_KEYS.LOGIN_TIME,
+              STORAGE_KEYS.BEARER_DURATION,
+              STORAGE_KEYS.REFRESH_DURATION,
+              STORAGE_KEYS.USER_DATA
+            ]);
+            // Riporta l'utente alla schermata di login
+            eventEmitter.emit("logoutSuccess");
+          } else {
+            console.log('⚠️ Refresh token non riuscito per un errore temporaneo, sessione mantenuta');
+          }
+
           return Promise.reject(error);
         }
       } catch (refreshError) {

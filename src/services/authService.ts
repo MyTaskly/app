@@ -3,18 +3,29 @@ import axios from "./axiosInstance";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   STORAGE_KEYS,
-  DEFAULT_BASE_URL,
+  API_BASE_URL,
   API_ENDPOINTS,
 } from "../constants/authConstants";
 
+// Estrae il messaggio di errore restituito dal server. FastAPI usa il campo "detail"
+// (non "message"): leggendo solo "message" l'utente vedeva sempre il messaggio generico.
+function getApiErrorMessage(error: any): string | undefined {
+  const data = error?.response?.data;
+  if (typeof data?.message === "string" && data.message) {
+    return data.message;
+  }
+  if (typeof data?.detail === "string" && data.detail) {
+    return data.detail;
+  }
+  return undefined;
+}
+
 // Inizializzazione dell'app
 async function initializeAuth() {
-  // Carica la baseURL per axios (attualmente non utilizzata)
-  // const baseUrl = await AsyncStorage.getItem(STORAGE_KEYS.BASE_URL);
-
-  // Valore predefinito se non trovato
-  await AsyncStorage.setItem(STORAGE_KEYS.BASE_URL, DEFAULT_BASE_URL);
-  axios.defaults.baseURL = DEFAULT_BASE_URL;
+  // Usa sempre l'URL configurato (EXPO_PUBLIC_API_BASE_URL o default): prima veniva forzato
+  // DEFAULT_BASE_URL, ignorando la variabile d'ambiente usata invece dalla chat testuale
+  await AsyncStorage.setItem(STORAGE_KEYS.BASE_URL, API_BASE_URL);
+  axios.defaults.baseURL = API_BASE_URL;
 }
 
 // Esegui l'inizializzazione
@@ -187,7 +198,7 @@ async function login(username: any, password: any) {
   } catch (error: any) {
     return {
       success: false,
-      message: error.response?.data?.message || "Errore durante il login",
+      message: getApiErrorMessage(error) || "Errore durante il login",
       error: error,
     };
   }
@@ -245,7 +256,7 @@ async function register(username: string, email: string, password: string) {
     return {
       success: false,
       message:
-        error.response?.data?.message || "Errore durante la registrazione",
+        getApiErrorMessage(error) || "Errore durante la registrazione",
       statusCode: error.response?.status,
       error: error,
       emailSent: false,
@@ -406,7 +417,7 @@ async function refreshToken() {
     return {
       success: false,
       message:
-        error.response?.data?.message || "Errore durante il refresh del token",
+        getApiErrorMessage(error) || "Errore durante il refresh del token",
       error: error,
     };
   }
@@ -417,11 +428,9 @@ async function refreshToken() {
  */
 async function loadStoredData() {
   try {
-    // Caricare i dati di configurazione di base
-    const baseUrl = await AsyncStorage.getItem(STORAGE_KEYS.BASE_URL);
-    if (baseUrl) {
-      axios.defaults.baseURL = baseUrl;
-    }
+    // L'URL del backend è quello configurato a build-time (non quello eventualmente
+    // salvato da una versione precedente dell'app)
+    axios.defaults.baseURL = API_BASE_URL;
 
     // Verificare se ci sono dati di autenticazione salvati
     const userData = await getUserData();
@@ -438,6 +447,15 @@ async function logout() {
   try {
     for (const key in STORAGE_KEYS) {
       await AsyncStorage.removeItem(STORAGE_KEYS[key]);
+    }
+    // Rimuovi anche task, categorie e modifiche offline dell'utente: altrimenti chi accede
+    // con un altro account sullo stesso dispositivo vedrebbe i dati precedenti (serviti dalla
+    // cache) e le modifiche offline in coda verrebbero inviate sul nuovo account
+    try {
+      const { default: TaskCacheService } = await import("./TaskCacheService");
+      await TaskCacheService.getInstance().clearCache();
+    } catch (cacheError) {
+      console.error("Errore nella pulizia della cache al logout:", cacheError);
     }
     return { success: true, message: "Logout effettuato con successo" };
   } catch (error) {
@@ -573,7 +591,7 @@ async function sendVerificationEmail(
     return {
       success: false,
       message:
-        error.response?.data?.message ||
+        getApiErrorMessage(error) ||
         "Errore durante l'invio dell'email di verifica",
       statusCode: error.response?.status,
       error: error,
@@ -619,7 +637,7 @@ async function checkEmailVerificationStatus(email: string) {
       success: false,
       isVerified: false,
       message:
-        error.response?.data?.message ||
+        getApiErrorMessage(error) ||
         "Errore durante il controllo dello stato di verifica",
       statusCode: error.response?.status,
       error: error,
@@ -670,7 +688,7 @@ async function checkAvailability(username: string, email: string) {
       nameAvailable: false,
       emailAvailable: false,
       message:
-        error.response?.data?.message ||
+        getApiErrorMessage(error) ||
         "Errore durante il controllo della disponibilità",
       statusCode: error.response?.status,
       error: error,
@@ -725,7 +743,7 @@ async function changePassword(oldPassword: string, newPassword: string) {
     return {
       success: false,
       message:
-        error.response?.data?.message || "Errore durante il cambio password",
+        getApiErrorMessage(error) || "Errore durante il cambio password",
       statusCode: error.response?.status,
       error: error,
     };
@@ -780,7 +798,7 @@ async function changeEmail(newEmail: string, password: string) {
     return {
       success: false,
       message:
-        error.response?.data?.message || "Errore durante il cambio email",
+        getApiErrorMessage(error) || "Errore durante il cambio email",
       statusCode: error.response?.status,
       error: error,
     };
@@ -845,7 +863,7 @@ async function changeUsername(newUsername: string) {
     return {
       success: false,
       message:
-        error.response?.data?.message || "Errore durante il cambio username",
+        getApiErrorMessage(error) || "Errore durante il cambio username",
       statusCode: error.response?.status,
       error: error,
     };

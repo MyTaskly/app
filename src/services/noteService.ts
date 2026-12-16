@@ -157,11 +157,16 @@ export async function addNote(note: Note): Promise<Note | null> {
     // const username = await AsyncStorage.getItem(STORAGE_KEYS.USER_NAME); // Non utilizzato
     
     // Convertiamo la nota nel formato atteso dal server
-    const serverNote = {
+    const serverNote: { title: string; position_x: string; position_y: string; color?: string } = {
       title: note.text,
       position_x: Math.round(note.position.x).toString(),
       position_y: Math.round(note.position.y).toString(),
     };
+    // Invia anche il colore scelto: senza, il server salvava il default (#FFEB3B) e al
+    // ricaricamento tutte le note diventavano gialle
+    if (note.color && /^#[0-9A-Fa-f]{6}$/.test(note.color)) {
+      serverNote.color = note.color;
+    }
     console.log("serverNote", serverNote);
 
     const response = await axios.post("/notes", serverNote, {

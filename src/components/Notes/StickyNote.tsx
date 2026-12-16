@@ -312,6 +312,8 @@ export const StickyNote: React.FC<StickyNoteProps> = React.memo(({ note, canvasS
   );
 });
 
+StickyNote.displayName = 'StickyNote';
+
 const styles = StyleSheet.create({
   container: {
     position: 'absolute',

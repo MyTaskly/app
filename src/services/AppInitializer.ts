@@ -228,9 +228,9 @@ class AppInitializer {
         getCategories(false)
       ]);
 
-      // Salva nella cache immediatamente
+      // Salva nella cache immediatamente (preservando i task creati offline non ancora inviati)
       const cacheService = TaskCacheService.getInstance();
-      await cacheService.saveTasks(tasks || [], categories || []);
+      await cacheService.saveServerSnapshot(tasks || [], categories || []);
       
       console.log(`[APP_INIT] Caricamento sincrono completato: ${(tasks || []).length} task e ${(categories || []).length} categorie`);
       

@@ -68,4 +68,6 @@ const styles = StyleSheet.create({
   },
 });
 
+ErrorWidgetCard.displayName = 'ErrorWidgetCard';
+
 export default ErrorWidgetCard;

@@ -161,13 +161,15 @@ export const NotesCanvas: React.FC = () => {
 
   // Sostituito SVG con background nativo - molto più efficiente su schermi ad alta risoluzione
   const GridBackground: React.FC = useMemo(() => {
-    return () => (
+    const Grid = () => (
       <View
         style={[StyleSheet.absoluteFillObject, {
           backgroundColor: '#f9f9f9',
         }]}
       />
     );
+    Grid.displayName = 'GridBackground';
+    return Grid;
   }, []);
 
   const LoadingOverlay: React.FC = () => (

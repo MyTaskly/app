@@ -115,7 +115,14 @@ export interface ToolOutputData {
     name: string;
     description?: string;
     color?: string;
+    isOwned?: boolean;
+    permissionLevel?: "READ_ONLY" | "READ_WRITE";
   };
+  // Campi restituiti direttamente dai tool MCP di creazione
+  task_id?: number;
+  category_id?: number;
+  note_id?: number;
+  category_used?: string;
   note?: {
     note_id: number;
     title: string;

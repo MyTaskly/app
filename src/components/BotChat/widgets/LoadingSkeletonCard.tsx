@@ -189,4 +189,6 @@ const styles = StyleSheet.create({
   },
 });
 
+LoadingSkeletonCard.displayName = 'LoadingSkeletonCard';
+
 export default LoadingSkeletonCard;

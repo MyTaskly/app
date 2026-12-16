@@ -31,8 +31,10 @@ export const ChatHistoryItem: React.FC<ChatHistoryItemProps> = ({
 }) => {
   const formatTimestamp = (date: Date) => {
     const now = new Date();
-    // Add 240 minutes (4 hours) to compensate for timezone offset
-    const diffInMs = now.getTime() - date.getTime() + (240 * 60 * 1000);
+    // Il server invia timestamp UTC con designatore di fuso ("...Z"), già convertiti
+    // correttamente da Date: il vecchio "+240 minuti" faceva sembrare ogni chat più
+    // vecchia di 4 ore (es. "4h ago" per una chat appena creata)
+    const diffInMs = Math.max(0, now.getTime() - date.getTime());
     const diffInHours = diffInMs / (1000 * 60 * 60);
     const diffInDays = diffInMs / (1000 * 60 * 60 * 24);
 

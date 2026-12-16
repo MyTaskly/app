@@ -1,7 +1,8 @@
 import { TaskCacheService, OfflineChange } from './TaskCacheService';
 import StorageManager from './StorageManager';
 import NetworkService, { NetworkState } from './NetworkService';
-import { emitTasksSynced } from '../utils/eventEmitter';
+import axios from './axiosInstance';
+import { emitTasksSynced, emitTaskAdded } from '../utils/eventEmitter';
 import {
   trackOfflineOperation,
   trackOfflineSyncCompleted,
@@ -11,13 +12,30 @@ import {
 async function getTaskServiceFunctions() {
   const taskService = await import('./taskService');
   return {
-    getTasksFromAPI: taskService.getAllTasks,
-    getCategoriesFromAPI: taskService.getCategories,
+    // useCache=false: devono leggere DAVVERO dal server. Con la cache attiva restituivano
+    // la cache stessa (e accodavano un altro GET_TASKS), quindi il "sync dal server"
+    // non scaricava mai nulla di nuovo finché la cache non era vuota.
+    getTasksFromAPI: () => taskService.getAllTasks(false),
+    getCategoriesFromAPI: () => taskService.getCategories(false),
     addTaskToAPI: taskService.addTask,
     updateTaskToAPI: taskService.updateTask,
     deleteTaskFromAPI: taskService.deleteTask,
   };
 }
+
+// Esito della riproduzione di una modifica offline
+type ReplayOutcome = 'done' | 'drop' | 'retry';
+
+// Errori di rete / server temporanei -> riprova più tardi; altri 4xx -> la modifica
+// non potrà mai andare a buon fine e va scartata (altrimenti blocca la coda per sempre)
+function classifyReplayError(error: any): ReplayOutcome {
+  const status = error?.response?.status;
+  if (!status) return 'retry';
+  if (status >= 500 || status === 401 || status === 408 || status === 429) return 'retry';
+  return 'drop';
+}
+
+const isTempId = (id: unknown): boolean => typeof id === 'string' && id.startsWith('temp_');
 
 export interface SyncStatus {
   isOnline: boolean;
@@ -50,6 +68,10 @@ class SyncManager {
   private initialized = false;
   private lastSyncDataFromServer: number = 0; // Timestamp ultimo sync per throttling
   private syncDataThrottleMs: number = 5000; // Minimo 5 secondi tra sync dal server
+  // Promise del primo controllo di rete: startSync la attende prima di decidere se è online
+  private networkReady: Promise<void> | null = null;
+  // Replay della coda offline in corso (evita invii doppi della stessa modifica)
+  private offlineSyncPromise: Promise<void> | null = null;
 
   static getInstance(): SyncManager {
     if (!SyncManager.instance) {
@@ -63,7 +85,7 @@ class SyncManager {
       this.cacheService = TaskCacheService.getInstance();
       this.storageManager = StorageManager.getInstance();
       this.networkService = NetworkService.getInstance();
-      this.initializeNetworkListener();
+      this.networkReady = this.initializeNetworkListener();
       this.initialized = true;
     }
   }
@@ -129,6 +151,12 @@ class SyncManager {
       return;
     }
 
+    // Al primo avvio isOnline è false finché il controllo di rete non termina:
+    // senza attenderlo, il sync delle modifiche offline all'avvio veniva sempre saltato
+    if (this.networkReady) {
+      await this.networkReady;
+    }
+
     if (!this.isOnline) {
       console.log('[SYNC] Offline - sincronizzazione rimandata');
       return;
@@ -156,8 +184,37 @@ class SyncManager {
     }
   }
 
+  // Invia le modifiche offline in coda (se online). Da usare prima di scaricare uno snapshot
+  // completo dal server, che altrimenti sovrascriverebbe in cache le modifiche non ancora inviate
+  async flushOfflineChanges(): Promise<void> {
+    this.ensureInitialized();
+    if (this.networkReady) {
+      await this.networkReady;
+    }
+    if (!this.isOnline) {
+      return;
+    }
+    try {
+      await this.syncOfflineChanges();
+    } catch (error) {
+      console.error('[SYNC] Errore nell\'invio delle modifiche offline:', error);
+    }
+  }
+
   // Sincronizza le modifiche offline con il server
   private async syncOfflineChanges(): Promise<void> {
+    // Un solo replay alla volta: due replay concorrenti (es. startSync + GET_TASKS)
+    // invierebbero due volte la stessa CREATE creando task duplicati
+    if (this.offlineSyncPromise) {
+      return this.offlineSyncPromise;
+    }
+    this.offlineSyncPromise = this.replayOfflineChanges().finally(() => {
+      this.offlineSyncPromise = null;
+    });
+    return this.offlineSyncPromise;
+  }
+
+  private async replayOfflineChanges(): Promise<void> {
     const offlineChanges = await this.cacheService!.getOfflineChanges();
     
     if (offlineChanges.length === 0) {
@@ -166,63 +223,123 @@ class SyncManager {
 
     console.log(`[SYNC] Sincronizzazione di ${offlineChanges.length} modifiche offline`);
 
-    const successfulChanges: string[] = [];
+    // Mappa ID temporaneo -> ID reale assegnato dal server alle CREATE riprodotte
+    const idMap = new Map<string, string | number>();
+    let syncedCount = 0;
 
+    // Le modifiche vengono riprodotte IN ORDINE chiamando direttamente l'API.
+    // Prima venivano usate addTask/updateTask/deleteTask di taskService, che in caso di
+    // errore ri-accodano la modifica e NON lanciano eccezioni: la modifica risultava
+    // "sincronizzata", veniva rimossa dalla coda e quella ri-accodata veniva poi
+    // cancellata da clearOfflineChanges() -> perdita di dati (e task duplicati in cache).
     for (const change of offlineChanges) {
+      let outcome: ReplayOutcome;
       try {
-        await this.processOfflineChange(change);
-        successfulChanges.push(change.id);
+        outcome = await this.processOfflineChange(change, idMap);
       } catch (error) {
-        console.error(`[SYNC] Errore nella sincronizzazione modifica ${change.id}:`, error);
-        // Le modifiche fallite rimangono nella coda per retry successivi
+        outcome = classifyReplayError(error);
+        console.error(`[SYNC] Errore nella sincronizzazione modifica ${change.id} (${outcome}):`, error);
+      }
+
+      if (outcome === 'retry') {
+        // Server non raggiungibile: interrompi mantenendo l'ordine delle modifiche
+        console.log('[SYNC] Sincronizzazione modifiche offline interrotta, verrà ritentata');
+        break;
+      }
+
+      // Rimuovi subito la modifica processata dalla coda ATTUALE (che può contenere
+      // modifiche aggiunte nel frattempo) e aggiorna gli ID temporanei di quelle rimanenti
+      await this.cacheService!.removeOfflineChanges([change.id], idMap);
+      if (outcome === 'done') {
+        syncedCount++;
       }
     }
 
-    // Rimuovi solo le modifiche sincronizzate con successo
-    if (successfulChanges.length > 0) {
-      const remainingChanges = offlineChanges.filter(
-        change => !successfulChanges.includes(change.id)
-      );
-      
-      // Aggiorna la coda delle modifiche offline
-      await this.cacheService!.clearOfflineChanges();
-      for (const change of remainingChanges) {
-        await this.cacheService!.saveOfflineChange(change);
-      }
-
-      console.log(`[SYNC] Sincronizzate ${successfulChanges.length} modifiche, ${remainingChanges.length} rimanenti`);
-      
+    if (syncedCount > 0) {
+      console.log(`[SYNC] Sincronizzate ${syncedCount} modifiche offline`);
       // ── Analytics: traccia sync offline completato ──
-      trackOfflineSyncCompleted(successfulChanges.length);
+      trackOfflineSyncCompleted(syncedCount);
     }
   }
 
-  // Processa una singola modifica offline
-  private async processOfflineChange(change: OfflineChange): Promise<void> {
+  // Processa una singola modifica offline chiamando direttamente l'API
+  private async processOfflineChange(
+    change: OfflineChange,
+    idMap: Map<string, string | number>
+  ): Promise<ReplayOutcome> {
+    if (change.entityType !== 'TASK' || !change.data) {
+      console.warn(`[SYNC] Modifica offline non supportata, scartata: ${change.type} ${change.entityType}`);
+      return 'drop';
+    }
+
+    const resolveId = (data: any) => {
+      const rawId = data.id ?? data.task_id;
+      return idMap.get(String(rawId)) ?? rawId;
+    };
+
     switch (change.type) {
-      case 'CREATE':
-        if (change.entityType === 'TASK') {
-          const { addTaskToAPI } = await getTaskServiceFunctions();
-          await addTaskToAPI(change.data);
+      case 'CREATE': {
+        const { tempId, id: _id, task_id: _taskId, ...payload } = change.data;
+        const response = await axios.post('/tasks', payload);
+        const serverId = response.data?.task_id;
+        if (tempId && serverId) {
+          idMap.set(String(tempId), serverId);
+          await this.replaceTempTask(String(tempId), serverId, payload);
         }
-        break;
+        return 'done';
+      }
 
-      case 'UPDATE':
-        if (change.entityType === 'TASK') {
-          const { updateTaskToAPI } = await getTaskServiceFunctions();
-          await updateTaskToAPI(change.data.id || change.data.task_id, change.data);
+      case 'UPDATE': {
+        const taskId = resolveId(change.data);
+        if (taskId === undefined || taskId === null || isTempId(taskId)) {
+          // Task mai creato sul server (CREATE scartata): niente da aggiornare
+          return 'drop';
         }
-        break;
+        const { id: _id, task_id: _taskId, tempId: _tempId, ...payload } = change.data;
+        await axios.put(`/tasks/${taskId}`, payload);
+        return 'done';
+      }
 
-      case 'DELETE':
-        if (change.entityType === 'TASK') {
-          const { deleteTaskFromAPI } = await getTaskServiceFunctions();
-          await deleteTaskFromAPI(change.data.id || change.data.task_id);
+      case 'DELETE': {
+        const taskId = resolveId(change.data);
+        if (taskId === undefined || taskId === null || isTempId(taskId)) {
+          return 'done';
         }
-        break;
+        try {
+          await axios.delete(`/tasks/${taskId}`);
+        } catch (error: any) {
+          // Già eliminato sul server: obiettivo raggiunto
+          if (error?.response?.status === 404) {
+            return 'done';
+          }
+          throw error;
+        }
+        return 'done';
+      }
 
       default:
-        throw new Error(`Tipo di modifica non supportato: ${change.type}`);
+        console.warn(`[SYNC] Tipo di modifica non supportato, scartata: ${change.type}`);
+        return 'drop';
+    }
+  }
+
+  // Sostituisce in cache (e nella UI) il task temporaneo con quello creato sul server
+  private async replaceTempTask(tempId: string, serverId: string | number, payload: any): Promise<void> {
+    try {
+      const cachedTasks = await this.cacheService!.getCachedTasks();
+      const tempTask = cachedTasks.find(task => String(task.id) === tempId || String(task.task_id) === tempId);
+      const serverTask: any = {
+        ...payload,
+        ...(tempTask || {}),
+        id: serverId,
+        task_id: serverId,
+        tempId,
+      };
+      await this.cacheService!.updateTaskInCache(serverTask);
+      const { tempId: _tempId, ...taskForUi } = serverTask;
+      emitTaskAdded(taskForUi);
+    } catch (error) {
+      console.error('[SYNC] Errore nell\'aggiornamento del task temporaneo in cache:', error);
     }
   }
 
@@ -238,6 +355,15 @@ class SyncManager {
     this.lastSyncDataFromServer = now;
 
     try {
+      // Senza autenticazione getAllTasks(false)/getCategories(false) restituiscono liste
+      // vuote: salvarle cancellerebbe l'intera cache locale
+      const { checkAndRefreshAuth } = await import('./authService');
+      const authStatus = await checkAndRefreshAuth();
+      if (!authStatus.isAuthenticated) {
+        console.log('[SYNC] Utente non autenticato, aggiornamento dal server saltato');
+        return;
+      }
+
       console.log('[SYNC] 🔄 Aggiornamento dati dal server...');
 
       // Carica tasks e categorie dal server
@@ -275,14 +401,15 @@ class SyncManager {
         };
       });
 
-      // Salva nella cache (questo triggerà anche la rimozione dei task fantasma)
-      await this.cacheService!.saveTasks(mergedTasks, categories || []);
+      // Salva nella cache (questo triggerà anche la rimozione dei task fantasma),
+      // preservando i task creati offline non ancora inviati
+      const savedTasks = await this.cacheService!.saveServerSnapshot(mergedTasks, categories || []);
 
-      console.log(`[SYNC] ✅ Sincronizzazione completata: ${mergedTasks.length} task e ${(categories || []).length} categorie`);
+      console.log(`[SYNC] ✅ Sincronizzazione completata: ${savedTasks.length} task e ${(categories || []).length} categorie`);
 
       // Emetti evento di sincronizzazione completata
       console.log('[SYNC] 📢 Emitting TASKS_SYNCED event');
-      emitTasksSynced(mergedTasks, categories || []);
+      emitTasksSynced(savedTasks, categories || []);
     } catch (error) {
       console.error('[SYNC] ❌ Errore nell\'aggiornamento dati dal server:', error);
       throw error;
@@ -357,6 +484,9 @@ class SyncManager {
   private async processOperation(operation: SyncOperation): Promise<void> {
     switch (operation.type) {
       case 'GET_TASKS':
+        // Invia prima le modifiche offline, altrimenti lo snapshot del server
+        // sovrascriverebbe in cache le modifiche locali non ancora sincronizzate
+        await this.syncOfflineChanges();
         await this.syncDataFromServer();
         break;
         
@@ -465,9 +595,9 @@ class SyncManager {
   async forceFullSync(): Promise<void> {
     console.log('[SYNC] Avvio sincronizzazione forzata completa');
     
-    // Pulisci cache
+    // Pulisci cache (mantenendo le modifiche offline, che il sync invierà al server)
     this.ensureInitialized();
-    await this.cacheService!.clearCache();
+    await this.cacheService!.clearCache(false);
     
     // Avvia sync
     await this.startSync(true);

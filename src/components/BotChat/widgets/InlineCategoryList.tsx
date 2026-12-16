@@ -234,4 +234,6 @@ const styles = StyleSheet.create({
   },
 });
 
+InlineCategoryList.displayName = 'InlineCategoryList';
+
 export default InlineCategoryList;

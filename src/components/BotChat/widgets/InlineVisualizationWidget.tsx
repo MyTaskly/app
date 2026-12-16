@@ -62,4 +62,6 @@ const InlineVisualizationWidget: React.FC<InlineVisualizationWidgetProps> = Reac
   return null;
 });
 
+InlineVisualizationWidget.displayName = 'InlineVisualizationWidget';
+
 export default InlineVisualizationWidget;

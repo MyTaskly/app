@@ -1,6 +1,8 @@
 import { getValidToken } from "./authService";
 import { fetch } from 'expo/fetch';
 import { ToolWidget } from '../components/BotChat/types';
+import { API_BASE_URL } from '../constants/authConstants';
+import { createSSELineParser } from '../utils/sseLineParser';
 import {
   trackTextMessageSent,
   trackTextResponseReceived,
@@ -59,7 +61,7 @@ export async function sendMessageToBot(
     }
 
     // Invia la richiesta al server con supporto streaming usando expo fetch
-    const apiUrl = `${process.env.EXPO_PUBLIC_API_BASE_URL || 'https://taskly-production.up.railway.app'}/chat/text`;
+    const apiUrl = `${API_BASE_URL}/chat/text`;
     const response = await fetch(apiUrl, {
       method: "POST",
       headers: {
@@ -85,7 +87,9 @@ export async function sendMessageToBot(
 
     // Read remaining quota from headers before consuming body
     const rateLimitRemainingHeader = response.headers.get('X-RateLimit-Remaining');
-    const remainingMessages = rateLimitRemainingHeader !== null ? parseInt(rateLimitRemainingHeader, 10) : undefined;
+    // Il header può valere "unlimited": parseInt darebbe NaN
+    const parsedRemaining = rateLimitRemainingHeader !== null ? parseInt(rateLimitRemainingHeader, 10) : NaN;
+    const remainingMessages = Number.isFinite(parsedRemaining) ? parsedRemaining : undefined;
 
     if (!response.body) {
       console.log(response)
@@ -101,9 +105,185 @@ export async function sendMessageToBot(
     const toolWidgetsMap = new Map<number, ToolWidget>();
     // Mappa per tracciare tool_name per ogni item_index (workaround per tool_name: "unknown")
     const toolNamesMap = new Map<number, string>();
+    // call_id -> item_index, per abbinare tool_output e tool_call
+    const callIdToIndex = new Map<string, number>();
+    // Indice progressivo usato quando il server non invia item_index: senza, tutti i widget
+    // avevano chiave "undefined" e si sovrascrivevano a vicenda (un solo widget visibile)
+    let nextToolIndex = 0;
     // Variabili per tracciare chat_id ricevuto dal server
     let receivedChatId: string | undefined;
     let isNewChat: boolean | undefined;
+    // Eventuale errore inviato dal server durante lo stream (evento "error")
+    let streamErrorMessage: string | undefined;
+
+    const lineParser = createSSELineParser();
+
+    const processLine = (line: string) => {
+      if (line.startsWith('data: {')) {
+        try {
+          const jsonStr = line.replace('data: ', '').trim();
+          const parsed = JSON.parse(jsonStr);
+
+          // EVENTO: chat_info - Riceve informazioni sulla chat
+          if (parsed.type === 'chat_info') {
+            receivedChatId = parsed.chat_id;
+            isNewChat = parsed.is_new;
+            console.log(`[TEXTBOTSERVICE] Chat info ricevuto: chat_id=${receivedChatId}, is_new=${isNewChat}`);
+
+            // Notifica UI del chat_id ricevuto
+            if (onStreamChunk) {
+              onStreamChunk('', false, Array.from(toolWidgetsMap.values()), {
+                chat_id: receivedChatId,
+                is_new: isNewChat || false,
+              });
+            }
+          }
+
+          // EVENTO: tool_call - Crea widget in loading
+          if (parsed.type === 'tool_call') {
+            const itemIndex: number =
+              typeof parsed.item_index === 'number' ? parsed.item_index : nextToolIndex;
+            nextToolIndex = Math.max(nextToolIndex, itemIndex + 1);
+            if (parsed.call_id) {
+              callIdToIndex.set(parsed.call_id, itemIndex);
+            }
+
+            // Salva il tool_name per questo item_index
+            toolNamesMap.set(itemIndex, parsed.tool_name);
+
+            const widgetId = `tool_${itemIndex}`;
+            const newWidget = {
+              id: widgetId,
+              toolName: parsed.tool_name,
+              status: 'loading' as const,
+              itemIndex,
+              toolArgs: parsed.tool_args,
+            };
+            toolWidgetsMap.set(itemIndex, newWidget);
+
+            // Notifica UI del nuovo widget loading
+            if (onStreamChunk) {
+              onStreamChunk('', false, Array.from(toolWidgetsMap.values()));
+            }
+          }
+
+          // EVENTO: tool_output - Aggiorna widget con risultato
+          if (parsed.type === 'tool_output') {
+            // Usa item_index (o call_id) per trovare il widget (ignora tool_name che può essere "unknown")
+            let widgetKey: number | undefined =
+              typeof parsed.item_index === 'number'
+                ? parsed.item_index
+                : parsed.call_id !== undefined
+                  ? callIdToIndex.get(parsed.call_id)
+                  : undefined;
+            let widget = widgetKey !== undefined ? toolWidgetsMap.get(widgetKey) : undefined;
+
+            // WORKAROUND: Se non trova il widget per item_index, cerca per tool_name
+            // (il server a volte usa index diversi per tool_call e tool_output)
+            if (!widget && parsed.tool_name !== 'unknown') {
+              // Trova widget E la sua chiave originale
+              for (const [key, w] of toolWidgetsMap.entries()) {
+                if (w.toolName === parsed.tool_name && w.status === 'loading') {
+                  widget = w;
+                  widgetKey = key; // Usa la chiave originale del widget
+                  break;
+                }
+              }
+            }
+
+            // WORKAROUND 2: Se tool_name è "unknown", cerca l'ultimo widget in loading
+            if (!widget && parsed.tool_name === 'unknown') {
+              // Trova l'ultimo widget loading E la sua chiave
+              let lastLoadingKey: number | undefined;
+              for (const [key, w] of toolWidgetsMap.entries()) {
+                if (w.status === 'loading') {
+                  widget = w;
+                  lastLoadingKey = key;
+                }
+              }
+              if (lastLoadingKey !== undefined) {
+                widgetKey = lastLoadingKey;
+              }
+            }
+
+            if (widget && widgetKey !== undefined) {
+              try {
+                // Parsa l'output JSON del tool (stringa JSON o oggetto già decodificato)
+                let outputData =
+                  typeof parsed.output === 'string' ? JSON.parse(parsed.output) : parsed.output;
+
+                // Se l'output è wrappato in {"type":"text","text":"..."}, estrailo
+                if (outputData.type === 'text' && outputData.text) {
+                  outputData = JSON.parse(outputData.text);
+                }
+
+                widget.status = outputData.success !== false ? 'success' : 'error';
+                widget.toolOutput = outputData;
+                widget.errorMessage = outputData.success === false ? outputData.message : undefined;
+
+                // Usa il tool_name salvato dal tool_call se quello nell'output è "unknown"
+                if (parsed.tool_name === 'unknown' && toolNamesMap.has(widgetKey)) {
+                  widget.toolName = toolNamesMap.get(widgetKey)!;
+                }
+              } catch (e: any) {
+                widget.status = 'error';
+                widget.errorMessage = 'Errore parsing output tool';
+                console.error('[TEXTBOTSERVICE] Error parsing tool output:', e);
+              }
+
+              // IMPORTANTE: Aggiorna il widget nella posizione ORIGINALE, non creare un duplicato
+              toolWidgetsMap.set(widgetKey, widget);
+
+              // Notifica UI dell'aggiornamento widget
+              if (onStreamChunk) {
+                onStreamChunk('', false, Array.from(toolWidgetsMap.values()));
+              }
+            } else {
+              console.warn('[TEXTBOTSERVICE] Widget not found for index:', parsed.item_index);
+            }
+          }
+
+          // EVENTO: content - Accumula testo messaggio
+          if (parsed.type === 'content' && (parsed.delta || parsed.content)) {
+            const textChunk = parsed.delta || parsed.content;
+            fullMessage += textChunk;
+
+            // Chiama la callback con testo + widgets attuali
+            if (onStreamChunk) {
+              onStreamChunk(textChunk, false, Array.from(toolWidgetsMap.values()));
+            }
+          }
+
+          // EVENTO: error - Marca widgets loading come error
+          if (parsed.type === 'error') {
+            console.error('Errore streaming:', parsed.message);
+            streamErrorMessage = parsed.message || streamErrorMessage;
+
+            // Marca tutti i widget loading come error
+            toolWidgetsMap.forEach((widget) => {
+              if (widget.status === 'loading') {
+                widget.status = 'error';
+                widget.errorMessage = parsed.message || 'Errore sconosciuto';
+              }
+            });
+
+            // Notifica UI dell'errore
+            if (onStreamChunk) {
+              onStreamChunk('', false, Array.from(toolWidgetsMap.values()));
+            }
+          }
+
+          // EVENTO: done - Stream completato
+          if (parsed.type === 'done') {
+            // Stream completato, non serve loggare
+          }
+
+        } catch (e: any) {
+          console.log("Errore parsing JSON per linea:", line);
+          console.log("Errore:", e.message);
+        }
+      }
+    };
 
     try {
       while (true) {
@@ -113,167 +293,28 @@ export async function sendMessageToBot(
           break;
         }
 
-        // Decodifica ogni chunk immediatamente
+        // Decodifica il chunk e processa solo le righe complete
         const text = decoder.decode(value, { stream: true });
-
-        // Dividi il testo per linee per gestire più messaggi JSON
-        const lines = text.split('\n').filter((line: string) => line.trim());
-
-        for (const line of lines) {
-          if (line.startsWith('data: {')) {
-            try {
-              const jsonStr = line.replace('data: ', '').trim();
-              const parsed = JSON.parse(jsonStr);
-
-              // EVENTO: chat_info - Riceve informazioni sulla chat
-              if (parsed.type === 'chat_info') {
-                receivedChatId = parsed.chat_id;
-                isNewChat = parsed.is_new;
-                console.log(`[TEXTBOTSERVICE] Chat info ricevuto: chat_id=${receivedChatId}, is_new=${isNewChat}`);
-
-                // Notifica UI del chat_id ricevuto
-                if (onStreamChunk) {
-                  onStreamChunk('', false, Array.from(toolWidgetsMap.values()), {
-                    chat_id: receivedChatId,
-                    is_new: isNewChat || false,
-                  });
-                }
-              }
-
-              // EVENTO: tool_call - Crea widget in loading
-              if (parsed.type === 'tool_call') {
-                // Salva il tool_name per questo item_index
-                toolNamesMap.set(parsed.item_index, parsed.tool_name);
-
-                const widgetId = `tool_${parsed.item_index}`;
-                const newWidget = {
-                  id: widgetId,
-                  toolName: parsed.tool_name,
-                  status: 'loading' as const,
-                  itemIndex: parsed.item_index,
-                  toolArgs: parsed.tool_args,
-                };
-                toolWidgetsMap.set(parsed.item_index, newWidget);
-
-                // Notifica UI del nuovo widget loading
-                if (onStreamChunk) {
-                  onStreamChunk('', false, Array.from(toolWidgetsMap.values()));
-                }
-              }
-
-              // EVENTO: tool_output - Aggiorna widget con risultato
-              if (parsed.type === 'tool_output') {
-                // Usa item_index per trovare il widget (ignora tool_name che può essere "unknown")
-                let widget = toolWidgetsMap.get(parsed.item_index);
-                let widgetKey = parsed.item_index; // Traccia la chiave corretta del widget
-
-                // WORKAROUND: Se non trova il widget per item_index, cerca per tool_name
-                // (il server a volte usa index diversi per tool_call e tool_output)
-                if (!widget && parsed.tool_name !== 'unknown') {
-                  // Trova widget E la sua chiave originale
-                  for (const [key, w] of toolWidgetsMap.entries()) {
-                    if (w.toolName === parsed.tool_name && w.status === 'loading') {
-                      widget = w;
-                      widgetKey = key; // Usa la chiave originale del widget
-                      break;
-                    }
-                  }
-                }
-
-                // WORKAROUND 2: Se tool_name è "unknown", cerca l'ultimo widget in loading
-                if (!widget && parsed.tool_name === 'unknown') {
-                  // Trova l'ultimo widget loading E la sua chiave
-                  let lastLoadingKey: number | undefined;
-                  for (const [key, w] of toolWidgetsMap.entries()) {
-                    if (w.status === 'loading') {
-                      widget = w;
-                      lastLoadingKey = key;
-                    }
-                  }
-                  if (lastLoadingKey !== undefined) {
-                    widgetKey = lastLoadingKey;
-                  }
-                }
-
-                if (widget) {
-                  try {
-                    // Parsa l'output JSON del tool
-                    let outputData = JSON.parse(parsed.output);
-
-                    // Se l'output è wrappato in {"type":"text","text":"..."}, estrailo
-                    if (outputData.type === 'text' && outputData.text) {
-                      outputData = JSON.parse(outputData.text);
-                    }
-
-                    widget.status = outputData.success !== false ? 'success' : 'error';
-                    widget.toolOutput = outputData;
-                    widget.errorMessage = outputData.success === false ? outputData.message : undefined;
-
-                    // Usa il tool_name salvato dal tool_call se quello nell'output è "unknown"
-                    if (parsed.tool_name === 'unknown' && toolNamesMap.has(widgetKey)) {
-                      widget.toolName = toolNamesMap.get(widgetKey)!;
-                    }
-                  } catch (e: any) {
-                    widget.status = 'error';
-                    widget.errorMessage = 'Errore parsing output tool';
-                    console.error('[TEXTBOTSERVICE] Error parsing tool output:', e);
-                  }
-
-                  // IMPORTANTE: Aggiorna il widget nella posizione ORIGINALE, non creare un duplicato
-                  toolWidgetsMap.set(widgetKey, widget);
-
-                  // Notifica UI dell'aggiornamento widget
-                  if (onStreamChunk) {
-                    onStreamChunk('', false, Array.from(toolWidgetsMap.values()));
-                  }
-                } else {
-                  console.warn('[TEXTBOTSERVICE] Widget not found for index:', parsed.item_index);
-                }
-              }
-
-              // EVENTO: content - Accumula testo messaggio
-              if (parsed.type === 'content' && (parsed.delta || parsed.content)) {
-                const textChunk = parsed.delta || parsed.content;
-                fullMessage += textChunk;
-
-                // Chiama la callback con testo + widgets attuali
-                if (onStreamChunk) {
-                  onStreamChunk(textChunk, false, Array.from(toolWidgetsMap.values()));
-                }
-              }
-
-              // EVENTO: error - Marca widgets loading come error
-              if (parsed.type === 'error') {
-                console.error('Errore streaming:', parsed.message);
-
-                // Marca tutti i widget loading come error
-                toolWidgetsMap.forEach((widget) => {
-                  if (widget.status === 'loading') {
-                    widget.status = 'error';
-                    widget.errorMessage = parsed.message || 'Errore sconosciuto';
-                  }
-                });
-
-                // Notifica UI dell'errore
-                if (onStreamChunk) {
-                  onStreamChunk('', false, Array.from(toolWidgetsMap.values()));
-                }
-              }
-
-              // EVENTO: done - Stream completato
-              if (parsed.type === 'done') {
-                // Stream completato, non serve loggare
-              }
-
-            } catch (e: any) {
-              console.log("Errore parsing JSON per linea:", line);
-              console.log("Errore:", e.message);
-            }
-          }
+        for (const line of lineParser.push(text)) {
+          processLine(line);
         }
+      }
+
+      // Svuota il decoder e l'eventuale ultima riga senza terminatore
+      for (const line of [...lineParser.push(decoder.decode()), ...lineParser.flush()]) {
+        processLine(line);
       }
     } finally {
       reader.releaseLock();
+    }
+
+    // Se il server ha segnalato un errore senza inviare testo, mostralo all'utente
+    // invece di lasciare il messaggio del bot vuoto
+    if (!fullMessage && streamErrorMessage) {
+      fullMessage = streamErrorMessage;
+      if (onStreamChunk) {
+        onStreamChunk(fullMessage, false, Array.from(toolWidgetsMap.values()));
+      }
     }
 
     // Notifica il completamento dello streaming
@@ -333,7 +374,7 @@ export async function clearChatHistory(): Promise<boolean> {
     }
 
     // Invia la richiesta DELETE al server per eliminare la cronologia
-    const apiUrl = `${process.env.EXPO_PUBLIC_API_BASE_URL || 'https://taskly-production.up.railway.app'}/chat/history/clear`;
+    const apiUrl = `${API_BASE_URL}/chat/history/clear`;
     const response = await fetch(apiUrl, {
       method: "DELETE",
       headers: {

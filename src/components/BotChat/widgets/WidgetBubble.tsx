@@ -2,6 +2,7 @@ import React from 'react';
 import { View } from 'react-native';
 import { WidgetBubbleProps } from '../types';
 import CreationWidgetCard from './CreationWidgetCard';
+import { getCreationOutputType, parseToolArgs } from '../utils/creationWidgetUtils';
 import VisualizationWidget from './VisualizationWidget';
 
 /**
@@ -34,32 +35,32 @@ const WidgetBubble: React.FC<WidgetBubbleProps> = ({ widget, onOpenVisualization
     const output = widget.toolOutput;
 
     // Parse toolArgs per ottenere i dati originali della richiesta
-    let toolArgsData: any = {};
-    if (widget.toolArgs) {
-      try {
-        toolArgsData = JSON.parse(widget.toolArgs);
-      } catch (e) {
-        console.error('[WidgetBubble] Error parsing toolArgs:', e);
-      }
-    }
+    const toolArgsData = parseToolArgs(widget.toolArgs);
+
+    // I tool MCP restituiscono solo l'ID dell'elemento creato (task_id / category_id / note_id),
+    // senza l'oggetto completo né sempre il campo "type": prima il tap sul widget non faceva nulla
+    const outputType = getCreationOutputType(widget);
+    const createdTaskId = output.task?.task_id ?? output.task_id;
+    const createdCategoryId = output.category?.category_id ?? output.category_id;
+    const createdNoteId = output.note?.note_id ?? output.note_id;
 
     // Determina tipo e item in base al tipo di output
-    if (output.type === 'task_created' && output.task) {
+    if (outputType === 'task_created' && createdTaskId) {
       // Per i task, usa onTaskPress per aprire TaskEditModal
       if (onTaskPress) {
         // Converti al formato Task completo per TaskEditModal
         // Usa toolArgs per i dati originali (title, description, etc.)
         const taskForEdit = {
-          task_id: output.task.task_id,
-          id: output.task.task_id,
-          title: toolArgsData.title || output.task.title || '',
-          description: toolArgsData.description || output.task.description || '',
-          start_time: toolArgsData.start_time || output.task.start_time || new Date().toISOString(),
-          end_time: toolArgsData.end_time || output.task.end_time || '',
-          category_id: output.task.category_id || 0,
-          category_name: output.task.category_name || '',
-          priority: toolArgsData.priority || output.task.priority || 'Media',
-          status: output.task.status || 'In sospeso',
+          task_id: createdTaskId,
+          id: createdTaskId,
+          title: toolArgsData.title || output.task?.title || '',
+          description: toolArgsData.description || output.task?.description || '',
+          start_time: toolArgsData.start_time || output.task?.start_time || new Date().toISOString(),
+          end_time: toolArgsData.end_time || output.task?.end_time || '',
+          category_id: output.task?.category_id || 0,
+          category_name: output.task?.category_name || output.category_used || toolArgsData.category_name || '',
+          priority: toolArgsData.priority || output.task?.priority || 'Media',
+          status: output.task?.status || 'In sospeso',
           user_id: 0,
           is_recurring: false,
           created_at: new Date().toISOString(),
@@ -67,31 +68,33 @@ const WidgetBubble: React.FC<WidgetBubbleProps> = ({ widget, onOpenVisualization
         };
         onTaskPress(taskForEdit);
       }
-    } else if (output.type === 'category_created' && output.category) {
+    } else if (outputType === 'category_created' && createdCategoryId) {
       // Per le categorie, usa onCategoryPress per aprire il CategoryMenu
       if (onCategoryPress) {
         // Usa toolArgs per ottenere i dati originali della categoria (come per i task)
         const categoryItem = {
-          ...output.category,
-          id: output.category.category_id,
+          ...(output.category || {}),
+          category_id: createdCategoryId,
+          id: createdCategoryId,
           // Usa toolArgsData per name e description, come facciamo per i task
-          name: toolArgsData.name || output.category.name || '',
-          description: toolArgsData.description || output.category.description || '',
+          name: toolArgsData.name || output.category?.name || '',
+          description: toolArgsData.description || output.category?.description || '',
           // Assicurati che i campi necessari per CategoryMenu siano presenti
-          isOwned: output.category.isOwned !== undefined ? output.category.isOwned : true,
-          permissionLevel: output.category.permissionLevel || "READ_WRITE",
+          isOwned: output.category?.isOwned ?? true,
+          permissionLevel: output.category?.permissionLevel || "READ_WRITE",
           // Riferimento al widget sorgente per aggiornamento inline dopo modifica
           _sourceWidgetId: widget.id,
         };
-        console.log('[WidgetBubble] Category item to pass:', categoryItem);
-        console.log('[WidgetBubble] toolArgsData:', toolArgsData);
         onCategoryPress(categoryItem);
       }
-    } else if (output.type === 'note_created' && output.note && onOpenItemDetail) {
+    } else if (outputType === 'note_created' && createdNoteId && onOpenItemDetail) {
       // Assicurati che la nota abbia tutti i campi necessari
       const noteItem = {
-        ...output.note,
-        id: output.note.note_id,
+        ...(output.note || {}),
+        note_id: createdNoteId,
+        id: createdNoteId,
+        title: output.note?.title || toolArgsData.title || '',
+        color: output.note?.color || toolArgsData.color || '#FFEB3B',
       };
       onOpenItemDetail(noteItem, 'note');
     }

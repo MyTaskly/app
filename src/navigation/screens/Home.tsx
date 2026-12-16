@@ -328,7 +328,11 @@ const HomeScreen = () => {
     const rawMessage = overrideMessage ?? message;
     console.log('[HOME] handleSubmit triggered. Raw message:', rawMessage);
     const trimmedMessage = rawMessage.trim();
-    if (!trimmedMessage || isLoading) return;
+    // Non inviare un nuovo messaggio mentre il bot sta ancora rispondendo: isLoading torna
+    // false appena creato il messaggio del bot, quindi senza questo controllo un secondo
+    // invio partiva senza chat_id (creando un'altra chat sul server) e le risposte si mescolavano
+    const isBotStreaming = messages.some((msg) => msg.sender === "bot" && msg.isStreaming);
+    if (!trimmedMessage || isLoading || isBotStreaming) return;
 
     // --- UI immediata: avviene PRIMA di qualsiasi chiamata di rete ---
 
@@ -377,21 +381,12 @@ const HomeScreen = () => {
     });
     setIsLoading(false);
 
-    // --- Risolvi il chat_id in background (non blocca la UI) ---
-    // Il server gestisce la creazione della chat automaticamente e restituisce
-    // il chat_id nel primo evento SSE via chatInfo, quindi non è necessario
-    // aspettare createNewChat() prima di inviare il messaggio.
+    // --- chat_id ---
+    // Il server crea la chat automaticamente e restituisce il chat_id nel primo evento SSE
+    // (chatInfo). Prima veniva creata IN PARALLELO un'altra chat con createNewChat(): le due
+    // chiamate si contendevano setCurrentChatId e, se vinceva la chat vuota, i messaggi
+    // successivi finivano in una conversazione diversa (contesto perso).
     const chatIdToUse = currentChatId || undefined;
-    if (!currentChatId) {
-      // Avvia la creazione in background per futuri messaggi, ma non aspettarla
-      createNewChat().then((newId) => {
-        setCurrentChatId(newId);
-        console.log('✅ Nuova chat creata automaticamente con ID:', newId);
-      }).catch((error) => {
-        console.error('❌ Errore durante la creazione automatica della chat:', error);
-        // Il server crea comunque la chat e la restituisce via chatInfo
-      });
-    }
 
     try {
       // Callback per gestire lo streaming
@@ -464,6 +459,24 @@ const HomeScreen = () => {
         console.log('[HOME] Aggiornamento chat_id da:', currentChatId, 'a:', result.chat_id);
         setCurrentChatId(result.chat_id);
       }
+
+      // Se lo stream non è stato completato (errore HTTP, sessione scaduta, limite messaggi
+      // raggiunto...), sendMessageToBot restituisce solo il testo senza chiamare la callback
+      // finale: chiudi qui il messaggio del bot, altrimenti resta vuoto "in streaming" per sempre
+      const fallbackText = result.quotaExceeded ? t('planUsage.quotaZero') : result.text;
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id === botMessageId && msg.isStreaming
+            ? {
+                ...msg,
+                text: formatMessage(msg.text || fallbackText || t('home.chat.error')),
+                isStreaming: false,
+                isComplete: true,
+                toolWidgets: msg.toolWidgets || result.toolWidgets,
+              }
+            : msg
+        )
+      );
 
     } catch (error) {
       console.error("[HOME] Errore nell'invio del messaggio:", error);
