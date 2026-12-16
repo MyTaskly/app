@@ -339,13 +339,13 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   skeletonShimmer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "#e8e8e8",
     width: 120,
     borderRadius: 4,
   },
   skeletonShimmerStatic: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "#eaeaea",
     borderRadius: 4,
   },

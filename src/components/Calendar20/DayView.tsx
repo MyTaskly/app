@@ -94,7 +94,7 @@ const DayView: React.FC<DayViewProps> = ({
   onSwipeRight,
 }) => {
   const { t } = useTranslation();
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   // Scroll to current time on mount
   useEffect(() => {

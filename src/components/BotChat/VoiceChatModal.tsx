@@ -90,11 +90,13 @@ interface AnimatedBlobProps {
   isProcessing: boolean;
   isSpeaking: boolean;
   isRecording: boolean;
+  /** Livello del microfono 0..1: fa "respirare" il blob mentre l'utente parla */
+  level?: number;
 }
 
 const TRANSITION_DURATION = 1.2; // secondi per interpolare tra due stati
 
-const AnimatedBlob: React.FC<AnimatedBlobProps> = ({ state, isProcessing, isSpeaking, isRecording }) => {
+const AnimatedBlob: React.FC<AnimatedBlobProps> = ({ state, isProcessing, isSpeaking, isRecording, level = 0 }) => {
   const [blobPath, setBlobPath] = useState(() =>
     buildBlobPath(CENTER, BASE_RADIUS, Array(NUM_POINTS).fill(0))
   );
@@ -115,6 +117,13 @@ const AnimatedBlob: React.FC<AnimatedBlobProps> = ({ state, isProcessing, isSpea
 
   // Animated.Value per glow (non-native-driver), aggiornato dal loop
   const glowValue = useRef(new Animated.Value(0.10)).current;
+
+  // Livello microfono letto dal loop senza riavviarlo (smussato)
+  const levelTargetRef = useRef(0);
+  const levelRef = useRef(0);
+  useEffect(() => {
+    levelTargetRef.current = level;
+  }, [level]);
 
   // Aggiorna target senza interrompere il loop
   useEffect(() => {
@@ -161,13 +170,17 @@ const AnimatedBlob: React.FC<AnimatedBlobProps> = ({ state, isProcessing, isSpea
       // Aggiorna glow (Animated.Value non-native)
       glowValue.setValue(currentGlowRef.current);
 
+      // Livello del microfono smussato: amplia il movimento mentre l'utente parla
+      levelRef.current += (levelTargetRef.current - levelRef.current) * 0.25;
+      const amplitude = currentAmplRef.current + BASE_RADIUS * 0.35 * Math.min(1, levelRef.current * 4);
+
       // Calcola offset perimetro con parametri interpolati
       const offsets = POINT_PHASES.map((phase, i) => {
         const f1 = POINT_FREQS[i]  * currentFreqRef.current;
         const f2 = POINT_FREQS2[i] * currentFreqRef.current;
         return (
-          currentAmplRef.current * Math.sin(elapsed * f1 + phase) +
-          currentAmplRef.current * 0.42 * Math.sin(elapsed * f2 + phase * 0.75)
+          amplitude * Math.sin(elapsed * f1 + phase) +
+          amplitude * 0.42 * Math.sin(elapsed * f2 + phase * 0.75)
         );
       });
 
@@ -234,22 +247,41 @@ const VoiceChatModal: React.FC<VoiceChatModalProps> = ({
   const {
     state,
     error,
+    warning,
+    endReason,
+    endMessage,
     hasPermissions,
     isConnected,
     isRecording,
     isProcessing,
     isSpeaking,
+    canInterrupt,
     transcripts,
+    liveAssistantText,
     activeTools,
+    micLevel,
     isMuted,
     isVoiceQuotaExceeded,
     isVoiceMonthlyLimitReached,
     connect,
     disconnect,
+    interrupt,
     requestPermissions,
     mute,
     unmute,
   } = useVoiceChat();
+
+  // Ultima frase dell'utente (didascalia sopra la risposta)
+  const lastUserText = React.useMemo(() => {
+    for (let i = transcripts.length - 1; i >= 0; i--) {
+      if (transcripts[i].role === 'user') return transcripts[i].content;
+    }
+    return '';
+  }, [transcripts]);
+  const showReconnect =
+    (state === 'disconnected' || state === 'error') &&
+    endReason !== 'no_voice_plan' &&
+    endReason !== 'quota_exceeded';
 
   // Animazioni modal
   const slideIn = useRef(new Animated.Value(height)).current;
@@ -421,19 +453,21 @@ const VoiceChatModal: React.FC<VoiceChatModalProps> = ({
       case 'processing':
         return 'Elaboro...';
       case 'speaking':
-        return 'Rispondo...';
+        return 'Tocca per interrompere';
       case 'recording':
         return 'Ti ascolto...';
       case 'ready':
         return 'Parla quando vuoi';
       case 'error':
         return 'Qualcosa è andato storto';
+      case 'disconnected':
+        return endMessage ?? 'Sessione terminata';
       default:
         return '';
     }
   };
 
-  const isLoadingState = state === 'connecting' || state === 'authenticating' || state === 'setting_up' || state === 'processing';
+  const isLoadingState = state === 'connecting' || state === 'authenticating' || state === 'setting_up';
 
   return (
     <Modal
@@ -485,17 +519,57 @@ const VoiceChatModal: React.FC<VoiceChatModalProps> = ({
 
         {/* Center — blob animato */}
         <View style={styles.centerArea}>
-          <AnimatedBlob
-            state={state}
-            isProcessing={isProcessing}
-            isSpeaking={isSpeaking}
-            isRecording={isRecording}
-          />
+          <TouchableOpacity
+            activeOpacity={0.9}
+            onPress={interrupt}
+            disabled={!canInterrupt}
+            accessibilityRole="button"
+            accessibilityLabel="Interrompi la risposta"
+          >
+            <AnimatedBlob
+              state={state}
+              isProcessing={isProcessing}
+              isSpeaking={isSpeaking}
+              isRecording={isRecording}
+              level={isMuted ? 0 : micLevel}
+            />
+          </TouchableOpacity>
 
           {/* Etichetta stato */}
           <Animated.Text style={[styles.stateLabel, { opacity: stateTextOpacity }]}>
             {getStateLabel()}
           </Animated.Text>
+
+          {/* Didascalie: cosa ha capito l'assistente e cosa sta rispondendo */}
+          {isConnected && (lastUserText !== '' || liveAssistantText !== '') && (
+            <View style={styles.captions}>
+              {lastUserText !== '' && (
+                <Text style={styles.captionUser} numberOfLines={2}>
+                  {lastUserText}
+                </Text>
+              )}
+              {liveAssistantText !== '' && (
+                <Text style={styles.captionAssistant} numberOfLines={4}>
+                  {liveAssistantText}
+                </Text>
+              )}
+            </View>
+          )}
+
+          {warning && isConnected && <Text style={styles.warningText}>{warning}</Text>}
+
+          {showReconnect && (
+            <TouchableOpacity
+              style={styles.reconnectButton}
+              onPress={handleConnect}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Riconnetti"
+            >
+              <Ionicons name="refresh" size={16} color="#FFFFFF" />
+              <Text style={styles.reconnectText}>Riconnetti</Text>
+            </TouchableOpacity>
+          )}
 
           {/* Tool calls (se presenti) */}
           {activeTools && activeTools.length > 0 && (
@@ -506,8 +580,8 @@ const VoiceChatModal: React.FC<VoiceChatModalProps> = ({
                 showsVerticalScrollIndicator={false}
                 nestedScrollEnabled
               >
-                {activeTools.map((tool: ActiveTool, idx: number) => (
-                  <View key={`${tool.name}-${idx}`} style={styles.toolRow}>
+                {activeTools.map((tool: ActiveTool) => (
+                  <View key={tool.id} style={styles.toolRow}>
                     {/* Icona stato */}
                     <View style={styles.toolIconCol}>
                       {tool.status === 'running' ? (
@@ -519,7 +593,7 @@ const VoiceChatModal: React.FC<VoiceChatModalProps> = ({
 
                     <View style={styles.toolContent}>
                       {/* Nome funzione */}
-                      <Text style={styles.toolName}>{tool.name}</Text>
+                      <Text style={styles.toolName}>{tool.label}</Text>
                     </View>
 
                     {/* Badge stato */}
@@ -565,25 +639,37 @@ const VoiceChatModal: React.FC<VoiceChatModalProps> = ({
             <Ionicons name="calendar-outline" size={22} color="#1C1C1E" />
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={[
-              styles.micButton,
-              isMuted && styles.micButtonMuted,
-              isRecording && !isMuted && styles.micButtonRecording,
-              (!isConnected || isLoadingState) && styles.micButtonDisabled,
-            ]}
-            onPress={() => (isMuted ? unmute() : mute())}
-            disabled={!isConnected || isLoadingState || isSpeaking}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel={isMuted ? "Riattiva microfono" : "Silenzia microfono"}
-          >
-            <Ionicons
-              name={isMuted ? "mic-off" : "mic"}
-              size={28}
-              color={isMuted ? "#666666" : "#FFFFFF"}
-            />
-          </TouchableOpacity>
+          {canInterrupt ? (
+            <TouchableOpacity
+              style={[styles.micButton, styles.micButtonStop]}
+              onPress={interrupt}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Interrompi la risposta"
+            >
+              <Ionicons name="stop" size={26} color="#FFFFFF" />
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={[
+                styles.micButton,
+                isMuted && styles.micButtonMuted,
+                isRecording && !isMuted && styles.micButtonRecording,
+                (!isConnected || isLoadingState) && styles.micButtonDisabled,
+              ]}
+              onPress={() => (isMuted ? unmute() : mute())}
+              disabled={!isConnected || isLoadingState}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={isMuted ? "Riattiva microfono" : "Silenzia microfono"}
+            >
+              <Ionicons
+                name={isMuted ? "mic-off" : "mic"}
+                size={28}
+                color={isMuted ? "#666666" : "#FFFFFF"}
+              />
+            </TouchableOpacity>
+          )}
 
           {/* Spacer simmetrico */}
           <View style={styles.calendarButtonSpacer} />
@@ -848,6 +934,51 @@ const styles = StyleSheet.create({
   },
   micButtonDisabled: {
     opacity: 0.45,
+  },
+  micButtonStop: {
+    backgroundColor: "#FF453A",
+  },
+
+  // Didascalie in tempo reale
+  captions: {
+    marginTop: 16,
+    width: "100%",
+    paddingHorizontal: 8,
+    gap: 6,
+  },
+  captionUser: {
+    fontSize: 13,
+    color: "#8E8E93",
+    textAlign: "center",
+    fontStyle: "italic",
+  },
+  captionAssistant: {
+    fontSize: 15,
+    color: "#1C1C1E",
+    textAlign: "center",
+    lineHeight: 21,
+  },
+  warningText: {
+    marginTop: 10,
+    fontSize: 12,
+    color: "#FF9500",
+    textAlign: "center",
+    paddingHorizontal: 24,
+  },
+  reconnectButton: {
+    marginTop: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#000000",
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 20,
+  },
+  reconnectText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "600",
   },
 });
 

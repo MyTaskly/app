@@ -1,7 +1,9 @@
 {
   "compilerOptions": {
     "esModuleInterop": true,
-    "jsx": "react"
+    "jsx": "react",
+    "strict": false,
+    "types": ["jest", "node"]
   },
   "extends": "expo/tsconfig.base",
   "exclude": ["node_modules", "docs"]

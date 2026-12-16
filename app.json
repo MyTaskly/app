@@ -6,16 +6,14 @@
     "orientation": "default",
     "icon": "./assets/icons/ios-light.png",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": false,
     "scheme": "mytaskly",
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "Questa app richiede l'accesso al microfono per registrare messaggi vocali.",
+        "NSMicrophoneUsageDescription": "MyTaskly usa il microfono per la chat vocale con l'assistente e per aggiungere task a voce.",
         "ITSAppUsesNonExemptEncryption": false
       },
       "bundleIdentifier": "com.Gabry848Studio.Mytaskly",
-      "jsEngine": "jsc",
       "icon": {
         "dark": "assets/icons/ios-dark.png",
         "light": "assets/icons/ios-light.png",
@@ -36,8 +34,7 @@
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.WAKE_LOCK"
       ],
-      "googleServicesFile": "./google-services.json",
-      "jsEngine": "jsc"
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -56,7 +53,6 @@
           }
         }
       ],
-      "react-native-edge-to-edge",
       [
         "expo-notifications",
         {
@@ -73,10 +69,32 @@
         }
       ],
       "expo-dev-client",
-      "expo-router",
-      "expo-audio",
-      "./plugins/fix-ios-fmt-cxx",
-      "./plugins/force-browser-version"
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "MyTaskly usa il microfono per la chat vocale con l'assistente e per aggiungere task a voce.",
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
+        }
+      ],
+      "@react-native-community/datetimepicker",
+      "expo-font",
+      "expo-localization",
+      "expo-status-bar",
+      "expo-web-browser",
+      [
+        "react-native-audio-api",
+        {
+          "iosBackgroundMode": false,
+          "androidForegroundService": false,
+          "androidFSTypes": [],
+          "androidPermissions": [
+            "android.permission.RECORD_AUDIO",
+            "android.permission.MODIFY_AUDIO_SETTINGS"
+          ],
+          "iosMicrophonePermission": "MyTaskly usa il microfono per la chat vocale con l'assistente e per aggiungere task a voce."
+        }
+      ]
     ],
     "extra": {
       "eas": {
