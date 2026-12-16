@@ -173,7 +173,7 @@ MyTaskly-app/
 | **Data Sync** | `SyncManager.ts` | Offline queue, exponential backoff retry, event-driven sync |
 | **Caching** | `TaskCacheService.ts` | In-memory + AsyncStorage dual-layer caching |
 | **Tasks** | `taskService.ts` | CRUD with optimistic updates, category filtering |
-| **AI Chat** | `botservice.ts` | SSE streaming responses, WebSocket voice interactions |
+| **AI Chat** | `textBotService.ts`, `voiceConversation.ts` | SSE streaming responses and isolated WebSocket voice sessions |
 | **Notifications** | `notificationService.ts` | Expo push notifications, task reminders |
 | **Calendar** | `googleCalendarService.ts` | Google Calendar sync and event management |
 
@@ -192,7 +192,7 @@ MyTaskly-app/
 - **State Management**: React Context API + AsyncStorage
 - **UI Components**: Custom components with React Native Reanimated
 - **AI Integration**: Custom SSE streaming LLM client
-- **Audio**: Expo AV with custom Voice Activity Detection (VAD)
+- **Audio**: PCM16 at 24 kHz via a native microphone module or Web Audio. The server detects turns; Expo Audio or Web Audio plays each complete reply.
 - **Authentication**: Google Sign-In (`@react-native-google-signin`)
 - **Notifications**: Expo Notifications
 - **Calendar**: Custom Calendar 2.0 component + Google Calendar API
@@ -201,6 +201,12 @@ MyTaskly-app/
 - **Build Tool**: Expo EAS Build
 
 ---
+
+## Local verification
+
+Use `npm ci`, `npm run typecheck` and `npm test`. For a local API, set `EXPO_PUBLIC_API_BASE_URL` before launching Expo or exporting the app. This setting is public and must not contain credentials.
+
+On the web, the microphone requires HTTPS or localhost. On iOS and Android, test with a development build that includes the native microphone module, not Expo Go. Test opening and closing a session, microphone permission, mute, a spoken reply with transcript, and returning to the app after putting it in the background. Playback begins after the assistant’s audio for a turn is complete.
 
 ## Contributing
 

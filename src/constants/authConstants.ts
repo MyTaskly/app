@@ -17,8 +17,8 @@ export const STORAGE_KEYS = {
 };
 
 // URL di default per l'API
-export const DEFAULT_BASE_URL = "https://api.mytasklyapp.com";
-// https://127.0.0.1:8000
+const DEFAULT_BASE_URL = "https://api.mytasklyapp.com";
+export const API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, '');
 
 // Endpoint API
 export const API_ENDPOINTS = {
@@ -28,7 +28,7 @@ export const API_ENDPOINTS = {
   CHECK_AVAILABILITY: "/auth/check-availability",
   SEND_VERIFICATION: "/email/send-verification",
   VERIFICATION_STATUS: "/email/verification-status",
-  TIMEZONE: "/api/notifications/timezone",
+  TIMEZONE: "/notifications/timezone",
   GOOGLE_LOGIN: "/auth/google/login",
   GOOGLE_AUTH_URL: "/auth/google/url",
   GOOGLE_CALLBACK: "/auth/google/callback",

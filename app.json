@@ -73,7 +73,6 @@
         }
       ],
       "expo-dev-client",
-      "expo-router",
       "expo-audio",
       "./plugins/fix-ios-fmt-cxx",
       "./plugins/force-browser-version"
@@ -81,8 +80,7 @@
     "extra": {
       "eas": {
         "projectId": "6f04e3fe-7171-43c8-b80f-9e4b2c8349a4"
-      },
-      "router": {}
+      }
     },
     "owner": "gabry848-studio"
   }

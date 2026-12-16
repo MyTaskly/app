@@ -125,6 +125,7 @@
     "greeting_6": "Hi {{username}},\ngot something to organize?",
     "chat": {
       "placeholder": "Write a message...",
+      "send": "Send message",
       "botTyping": "Bot is typing...",
       "error": "Sorry, an error occurred. Please try again later.",
       "suggestedCommand": "💡 What can you do?"
@@ -1141,6 +1142,34 @@
       "skip": "Skip",
       "next": "Next",
       "getStarted": "Get Started"
+    }
+  },
+  "voiceSession": {
+    "title": "Voice chat",
+    "close": "Close voice chat",
+    "retry": "Try again",
+    "mute": "Mute microphone",
+    "unmute": "Unmute microphone",
+    "calendar": "Show calendar",
+    "transcript": "Show transcript",
+    "working": "The assistant is looking up or updating your data.",
+    "noTasks": "No pending tasks on this date.",
+    "empty": "When the microphone is ready, speak normally and wait for the reply before continuing. The transcript will appear here.",
+    "roles": { "user": "You", "assistant": "MyTaskly" },
+    "states": {
+      "idle": "Starting…", "connecting": "Connecting…", "authenticating": "Signing in…",
+      "setting_up": "Setting up voice chat…", "ready": "You can speak", "recording": "Listening…",
+      "processing": "Preparing a reply…", "speaking": "Replying…", "muted": "Microphone muted",
+      "error": "Voice chat unavailable", "disconnected": "Session closed"
+    },
+    "errors": {
+      "authentication": "Sign in to MyTaskly again and retry.",
+      "unavailable": "Voice chat is temporarily unavailable. Please try again shortly.",
+      "disconnected": "The connection closed. You can start a new session.",
+      "microphone": "Could not start the microphone. Check whether another app is using it.",
+      "permission": "Allow microphone access in settings, then try again.",
+      "playback": "The audio could not be played. The transcript is still visible.",
+      "response_timeout": "The reply is taking too long. Start a new session to try again."
     }
   },
   "planUsage": {

@@ -1,5 +1,7 @@
 import { getValidToken } from "./authService";
 import { fetch } from 'expo/fetch';
+import { API_BASE_URL } from '../constants/authConstants';
+import { readSseData } from '../utils/sseData';
 import { ToolWidget } from '../components/BotChat/types';
 import {
   trackTextMessageSent,
@@ -31,7 +33,8 @@ export async function sendMessageToBot(
   userMessage: string,
   modelType: "base" | "advanced" = "base",
   onStreamChunk?: StreamingCallback,
-  chatId?: string
+  chatId?: string,
+  signal?: AbortSignal,
 ): Promise<{text: string, toolWidgets: ToolWidget[], chat_id?: string, is_new?: boolean, quotaExceeded?: boolean, remainingMessages?: number, rateLimitReset?: number}> {
   try {
     // Verifica che l'utente sia autenticato
@@ -59,11 +62,12 @@ export async function sendMessageToBot(
     }
 
     // Invia la richiesta al server con supporto streaming usando expo fetch
-    const apiUrl = `${process.env.EXPO_PUBLIC_API_BASE_URL || 'https://taskly-production.up.railway.app'}/chat/text`;
+    const apiUrl = `${API_BASE_URL}/chat/text`;
     const response = await fetch(apiUrl, {
       method: "POST",
+      signal,
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${token.replace(/^Bearer\s+/i, '')}`,
         "Content-Type": "application/json",
         Accept: 'text/event-stream',
       },
@@ -85,17 +89,12 @@ export async function sendMessageToBot(
 
     // Read remaining quota from headers before consuming body
     const rateLimitRemainingHeader = response.headers.get('X-RateLimit-Remaining');
-    const remainingMessages = rateLimitRemainingHeader !== null ? parseInt(rateLimitRemainingHeader, 10) : undefined;
+    const remainingMessages = rateLimitRemainingHeader && /^\d+$/.test(rateLimitRemainingHeader)
+      ? Number(rateLimitRemainingHeader) : undefined;
 
-    if (!response.body) {
-      console.log(response)
-      throw new Error("Nessun body nella risposta");
-    }
-
-    // Processa la risposta in streaming usando ReadableStream con expo/fetch
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
+    if (!response.body) throw new Error('Nessun body nella risposta');
     let fullMessage = '';
+    let streamFailed = false;
 
     // Mappa per tracciare i widget tool (usa item_index come chiave)
     const toolWidgetsMap = new Map<number, ToolWidget>();
@@ -105,25 +104,10 @@ export async function sendMessageToBot(
     let receivedChatId: string | undefined;
     let isNewChat: boolean | undefined;
 
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-
-        if (done) {
-          break;
-        }
-
-        // Decodifica ogni chunk immediatamente
-        const text = decoder.decode(value, { stream: true });
-
-        // Dividi il testo per linee per gestire più messaggi JSON
-        const lines = text.split('\n').filter((line: string) => line.trim());
-
-        for (const line of lines) {
-          if (line.startsWith('data: {')) {
-            try {
-              const jsonStr = line.replace('data: ', '').trim();
-              const parsed = JSON.parse(jsonStr);
+    for await (const data of readSseData(response.body)) {
+      if (!data.startsWith('{')) continue;
+      try {
+              const parsed = JSON.parse(data);
 
               // EVENTO: chat_info - Riceve informazioni sulla chat
               if (parsed.type === 'chat_info') {
@@ -244,7 +228,7 @@ export async function sendMessageToBot(
 
               // EVENTO: error - Marca widgets loading come error
               if (parsed.type === 'error') {
-                console.error('Errore streaming:', parsed.message);
+                streamFailed = true;
 
                 // Marca tutti i widget loading come error
                 toolWidgetsMap.forEach((widget) => {
@@ -260,20 +244,9 @@ export async function sendMessageToBot(
                 }
               }
 
-              // EVENTO: done - Stream completato
-              if (parsed.type === 'done') {
-                // Stream completato, non serve loggare
-              }
-
-            } catch (e: any) {
-              console.log("Errore parsing JSON per linea:", line);
-              console.log("Errore:", e.message);
-            }
-          }
-        }
+      } catch {
+        // An invalid frame must not corrupt subsequent events or log chat data.
       }
-    } finally {
-      reader.releaseLock();
     }
 
     // Notifica il completamento dello streaming
@@ -287,7 +260,7 @@ export async function sendMessageToBot(
     trackTextResponseReceived(Date.now() - messageStartTime, modelType);
 
     return {
-      text: fullMessage || "Nessuna risposta ricevuta dal bot.",
+      text: fullMessage || (streamFailed ? 'Il servizio è temporaneamente non disponibile.' : 'Nessuna risposta ricevuta dal bot.'),
       toolWidgets: Array.from(toolWidgetsMap.values()),
       chat_id: receivedChatId,
       is_new: isNewChat,
@@ -295,7 +268,8 @@ export async function sendMessageToBot(
     };
 
   } catch (error: any) {
-    console.error("❌ Errore nella comunicazione con il bot:", error);
+    if (signal?.aborted) throw error;
+    console.error('Text chat request failed');
 
     // ── Analytics: traccia errore chat testuale ──
     trackTextChatError(error?.message ?? 'unknown');
@@ -316,43 +290,6 @@ export async function sendMessageToBot(
       text: errorMessage,
       toolWidgets: [],
     };
-  }
-}
-
-/**
- * Elimina la cronologia chat dal server
- * @returns {Promise<boolean>} - True se l'eliminazione è andata a buon fine, False altrimenti
- */
-export async function clearChatHistory(): Promise<boolean> {
-  try {
-    // Verifica che l'utente sia autenticato
-    const token = await getValidToken();
-    if (!token) {
-      console.warn("Utente non autenticato - impossibile eliminare la cronologia");
-      return false;
-    }
-
-    // Invia la richiesta DELETE al server per eliminare la cronologia
-    const apiUrl = `${process.env.EXPO_PUBLIC_API_BASE_URL || 'https://taskly-production.up.railway.app'}/chat/history/clear`;
-    const response = await fetch(apiUrl, {
-      method: "DELETE",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-    });
-
-    if (!response.ok) {
-      console.error(`Errore nell'eliminazione cronologia chat: HTTP ${response.status}`);
-      return false;
-    }
-
-    console.log("✅ Cronologia chat eliminata dal server");
-    return true;
-
-  } catch (error: any) {
-    console.error("❌ Errore nell'eliminazione della cronologia chat:", error);
-    return false;
   }
 }
 

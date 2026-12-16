@@ -1,10 +1,10 @@
-import Purchases from 'react-native-purchases';
+import Purchases, { type CustomerInfo, type PurchasesOfferings as Offerings, type PurchasesPackage } from 'react-native-purchases';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
-
-type Offerings = Purchases.Offerings;
-type PurchasesPackage = Purchases.Package;
-type CustomerInfo = Purchases.CustomerInfo;
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { STORAGE_KEYS } from '../constants/authConstants';
+import { getValidToken } from './authService';
+import axios from './axiosInstance';
 
 class RevenueCatService {
   private static instance: RevenueCatService | null = null;
@@ -56,14 +56,31 @@ class RevenueCatService {
     }
   }
 
+  private async identifyCustomer(): Promise<void> {
+    if (!this.initialized) throw new Error('Purchases unavailable');
+    const token = await getValidToken();
+    if (!token) throw new Error('Sign in before making a purchase');
+    // The server is the authoritative identity. A cached ID may be missing
+    // on older installs or belong to a previously signed-in account.
+    const authorization = `Bearer ${token.replace(/^Bearer\s+/i, '')}`;
+    const { data } = await axios.get('/auth/me', { headers: { Authorization: authorization } });
+    const userId = String(data?.id ?? '');
+    const currentToken = await AsyncStorage.getItem(STORAGE_KEYS.BEARER_TOKEN);
+    if (!/^[1-9]\d*$/.test(userId) || currentToken?.replace(/^Bearer\s+/i, '') !== token.replace(/^Bearer\s+/i, '')) {
+      throw new Error('Sign in again before making a purchase');
+    }
+    if (await Purchases.getAppUserID() !== userId) await Purchases.logIn(userId);
+  }
+
   async purchasePlan(pkg: PurchasesPackage): Promise<CustomerInfo> {
+    await this.identifyCustomer();
     const { customerInfo } = await Purchases.purchasePackage(pkg);
     return customerInfo;
   }
 
   async restorePurchases(): Promise<CustomerInfo> {
-    const { customerInfo } = await Purchases.restorePurchases();
-    return customerInfo;
+    await this.identifyCustomer();
+    return Purchases.restorePurchases();
   }
 }
 

@@ -167,7 +167,7 @@ export default function SubscriptionPlans() {
   const periodLabel = billingPeriod === 'annual'
     ? t('subscriptionPlans.perYear', '/year')
     : t('subscriptionPlans.perMonth', '/month');
-  const trialInfo: string | null = (!isFreeSelected && pkg?.product.introductoryPrice)
+  const trialInfo: string | null = (!isFreeSelected && pkg?.product.introPrice)
     ? t('subscriptionPlans.freeTrial', 'Free trial')
     : null;
 

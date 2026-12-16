@@ -4,5 +4,5 @@
     "jsx": "react"
   },
   "extends": "expo/tsconfig.base",
-  "exclude": ["node_modules", "docs"]
+  "exclude": ["node_modules", "docs", "dist", "web-build"]
 }

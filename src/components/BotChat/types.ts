@@ -99,6 +99,7 @@ export interface ToolOutputData {
   meta?: any;
 
   // Dati per tool di creazione
+  category_used?: string;
   task?: {
     task_id: number;
     title: string;
@@ -115,6 +116,8 @@ export interface ToolOutputData {
     name: string;
     description?: string;
     color?: string;
+    isOwned?: boolean;
+    permissionLevel?: 'READ_ONLY' | 'READ_WRITE';
   };
   note?: {
     note_id: number;

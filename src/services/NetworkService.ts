@@ -1,4 +1,4 @@
-import { DEFAULT_BASE_URL } from '../constants/authConstants';
+import { API_BASE_URL } from '../constants/authConstants';
 
 interface NetworkState {
   isConnected: boolean;
@@ -29,20 +29,19 @@ class NetworkService {
   }
 
   private async checkBackendHealth(): Promise<boolean> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5_000);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-
-      const response = await fetch(`${DEFAULT_BASE_URL}/support/health`, {
-        method: 'HEAD',
+      const response = await fetch(`${API_BASE_URL}/`, {
+        method: 'GET',
         cache: 'no-cache',
-        signal: controller.signal
+        signal: controller.signal,
       });
-
-      clearTimeout(timeoutId);
       return response.ok;
     } catch {
       return false;
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 

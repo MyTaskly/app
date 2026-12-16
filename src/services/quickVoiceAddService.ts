@@ -1,4 +1,4 @@
-import { DEFAULT_BASE_URL } from '../constants/authConstants';
+import { API_BASE_URL } from '../constants/authConstants';
 import { getValidToken } from './authService';
 
 export interface QuickVoiceAddResponse {
@@ -46,11 +46,11 @@ export async function sendQuickVoiceAdd(
     type: getContentType(audioUri),
   } as any);
 
-  const apiUrl = `${process.env.EXPO_PUBLIC_API_BASE_URL || DEFAULT_BASE_URL}/chat/voice-command`;
+  const apiUrl = `${API_BASE_URL}/chat/voice-command`;
   const response = await fetch(apiUrl, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${token.replace(/^Bearer\s+/i, '')}`,
       Accept: 'application/json',
     },
     body: formData,

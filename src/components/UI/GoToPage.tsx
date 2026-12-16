@@ -6,7 +6,7 @@ import {
   TouchableOpacity,
   Dimensions,
 } from "react-native";
-import Icon from "react-native-vector-icons/Entypo";
+import { Entypo as Icon } from "@expo/vector-icons";
 
 export type Props = {
   text: string;

@@ -39,6 +39,7 @@ export type RootStackParamList = {
   NotificationSettings: undefined;
   MemorySettings: undefined;
   AISettings: undefined;
+  SubscriptionPlans: undefined;
   RecurringTasks: undefined;
   Statistics: undefined;
   Updates: undefined;

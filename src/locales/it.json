@@ -126,6 +126,7 @@
     "greeting_6": "Ciao {{username}},\nhai qualcosa da organizzare?",
     "chat": {
       "placeholder": "Scrivi un messaggio...",
+      "send": "Invia messaggio",
       "botTyping": "Il bot sta scrivendo...",
       "error": "Mi dispiace, si è verificato un errore. Riprova più tardi.",
       "suggestedCommand": "💡 Cosa puoi fare?"
@@ -1142,6 +1143,34 @@
       "skip": "Salta",
       "next": "Avanti",
       "getStarted": "Inizia"
+    }
+  },
+  "voiceSession": {
+    "title": "Chat vocale",
+    "close": "Chiudi la chat vocale",
+    "retry": "Riprova",
+    "mute": "Silenzia microfono",
+    "unmute": "Riattiva microfono",
+    "calendar": "Mostra calendario",
+    "transcript": "Mostra trascrizione",
+    "working": "L'assistente sta consultando o aggiornando i tuoi dati.",
+    "noTasks": "Nessun impegno in sospeso per questa data.",
+    "empty": "Quando il microfono è pronto, parla normalmente e aspetta la risposta prima di continuare. Qui vedrai la trascrizione.",
+    "roles": { "user": "Tu", "assistant": "MyTaskly" },
+    "states": {
+      "idle": "Avvio…", "connecting": "Connessione…", "authenticating": "Autenticazione…",
+      "setting_up": "Preparazione della chat…", "ready": "Puoi parlare", "recording": "Ti ascolto…",
+      "processing": "Preparo la risposta…", "speaking": "Rispondo…", "muted": "Microfono silenziato",
+      "error": "Chat vocale non disponibile", "disconnected": "Sessione chiusa"
+    },
+    "errors": {
+      "authentication": "Accedi di nuovo a MyTaskly e riprova.",
+      "unavailable": "Il servizio vocale non è disponibile. Riprova tra poco.",
+      "disconnected": "La connessione si è chiusa. Puoi avviare una nuova sessione.",
+      "microphone": "Impossibile avviare il microfono. Controlla che non sia in uso da un'altra app.",
+      "permission": "Consenti l'accesso al microfono nelle impostazioni, poi riprova.",
+      "playback": "Non sono riuscito a riprodurre l'audio. La trascrizione resta visibile.",
+      "response_timeout": "La risposta sta impiegando troppo tempo. Avvia una nuova sessione."
     }
   },
   "planUsage": {

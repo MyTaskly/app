@@ -22,7 +22,7 @@ import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ChatList, Message } from "../../components/BotChat";
 import { ToolWidget } from "../../components/BotChat/types";
-import { sendMessageToBot, formatMessage, StreamingCallback, createNewChat } from "../../services/textBotService";
+import { sendMessageToBot, formatMessage, type StreamingCallback } from "../../services/textBotService";
 import { getChatWithMessages, ChatMessage } from "../../services/chatHistoryService";
 import { reconstructMessagesFromHistory } from "../../components/BotChat/utils/chatHistoryUtils";
 import { STORAGE_KEYS } from "../../constants/authConstants";
@@ -30,7 +30,6 @@ import { TaskCacheService } from '../../services/TaskCacheService';
 import SyncManager from '../../services/SyncManager';
 import Badge from "../../components/UI/Badge";
 import VoiceChatModal from "../../components/BotChat/VoiceChatModal";
-import VoiceCalendarModal from "../../components/BotChat/VoiceCalendarModal";
 import QuickVoiceAdd from "../../components/BotChat/QuickVoiceAdd";
 import { useTranslation } from 'react-i18next';
 import { ChatHistory } from "../../components/BotChat/ChatHistory";
@@ -44,13 +43,15 @@ const HomeScreen = () => {
   const insets = useSafeAreaInsets();
 
   const [message, setMessage] = useState("");
-  const [messages, setMessages] = useState<Message[]>([]);  const [isLoading, setIsLoading] = useState(false);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const activeStream = useRef<AbortController | null>(null);
+  const chatSelection = useRef(0);
+  useEffect(() => () => { activeStream.current?.abort(); chatSelection.current++; }, []);
   const [chatStarted, setChatStarted] = useState(false);  const [userName, setUserName] = useState("Utente");
   const [displayedText, setDisplayedText] = useState("");
   const [isTyping, setIsTyping] = useState(false);
   const [isVoiceChatVisible, setIsVoiceChatVisible] = useState(false);
-  const [isRecording, setIsRecording] = useState(false);
-  const [isVoiceCalendarVisible, setIsVoiceCalendarVisible] = useState(false);
   const [suggestedCommandUsed, setSuggestedCommandUsed] = useState(false);
   const [screenHeight, setScreenHeight] = useState(Dimensions.get('window').height);
   const [isInputFocused, setIsInputFocused] = useState(false);
@@ -325,10 +326,10 @@ const HomeScreen = () => {
   };
 
   const handleSubmit = async (overrideMessage?: string) => {
-    const rawMessage = overrideMessage ?? message;
-    console.log('[HOME] handleSubmit triggered. Raw message:', rawMessage);
-    const trimmedMessage = rawMessage.trim();
-    if (!trimmedMessage || isLoading) return;
+    const trimmedMessage = (overrideMessage ?? message).trim();
+    if (!trimmedMessage || activeStream.current || isLoading) return;
+    const request = new AbortController();
+    activeStream.current = request;
 
     // --- UI immediata: avviene PRIMA di qualsiasi chiamata di rete ---
 
@@ -375,24 +376,9 @@ const HomeScreen = () => {
       console.log('[HOME] Added initial bot message (streaming). Count:', next.length, 'botMessageId:', botMessageId);
       return next;
     });
-    setIsLoading(false);
 
-    // --- Risolvi il chat_id in background (non blocca la UI) ---
-    // Il server gestisce la creazione della chat automaticamente e restituisce
-    // il chat_id nel primo evento SSE via chatInfo, quindi non è necessario
-    // aspettare createNewChat() prima di inviare il messaggio.
-    const chatIdToUse = currentChatId || undefined;
-    if (!currentChatId) {
-      // Avvia la creazione in background per futuri messaggi, ma non aspettarla
-      createNewChat().then((newId) => {
-        setCurrentChatId(newId);
-        console.log('✅ Nuova chat creata automaticamente con ID:', newId);
-      }).catch((error) => {
-        console.error('❌ Errore durante la creazione automatica della chat:', error);
-        // Il server crea comunque la chat e la restituisce via chatInfo
-      });
-    }
-
+    // The first SSE frame supplies the chat ID; creating a second chat here
+    // would race against the stream and could detach subsequent messages.
     try {
       // Callback per gestire lo streaming
       const onStreamChunk: StreamingCallback = (
@@ -401,16 +387,7 @@ const HomeScreen = () => {
         toolWidgets?: ToolWidget[],
         chatInfo?: { chat_id: string; is_new: boolean }
       ) => {
-        if (typeof chunk !== 'string' && chunk) {
-          console.warn('[HOME] onStreamChunk received non-string chunk:', chunk);
-        }
-        console.log('[HOME] onStreamChunk', {
-          isComplete,
-          chunkPreview: typeof chunk === 'string' ? chunk.slice(0, 40) : chunk,
-          widgetsCount: toolWidgets?.length || 0,
-          widgets: toolWidgets?.map(w => ({ toolName: w.toolName, status: w.status, type: w.toolOutput?.type })),
-          chatInfo
-        });
+        if (activeStream.current !== request) return;
 
         // Se riceviamo chat_id dal server, aggiorniamo lo stato
         if (chatInfo?.chat_id) {
@@ -456,54 +433,42 @@ const HomeScreen = () => {
         trimmedMessage,
         modelType,
         onStreamChunk,
-        chatIdToUse || undefined
+        currentChatId || undefined,
+        request.signal,
       );
-
-      // Aggiorna currentChatId se il server ha restituito un chat_id
-      if (result.chat_id && result.chat_id !== currentChatId) {
-        console.log('[HOME] Aggiornamento chat_id da:', currentChatId, 'a:', result.chat_id);
-        setCurrentChatId(result.chat_id);
+      if (activeStream.current !== request) return;
+      if (result.chat_id) setCurrentChatId(result.chat_id);
+      setMessages(prev => prev.map(msg => msg.id === botMessageId ? {
+        ...msg,
+        text: msg.text || (result.quotaExceeded ? t('planUsage.quotaZero') : formatMessage(result.text)),
+        isStreaming: false,
+        isComplete: true,
+        toolWidgets: result.toolWidgets,
+      } : msg));
+    } catch {
+      if (activeStream.current !== request) return;
+      setMessages(prev => prev.map(msg => msg.id === botMessageId ? {
+        ...msg, text: t('home.chat.error'), isStreaming: false, isComplete: true,
+      } : msg));
+    } finally {
+      if (activeStream.current === request) {
+        activeStream.current = null;
+        setIsLoading(false);
       }
-
-    } catch (error) {
-      console.error("[HOME] Errore nell'invio del messaggio:", error);
-
-      // Aggiorna il messaggio del bot con un errore
-      setMessages((prev) =>
-        prev.map((msg) =>
-          msg.id === botMessageId
-            ? {
-                ...msg,
-                text: t('home.chat.error'),
-                isStreaming: false,
-                isComplete: true,
-                modelType: "base"
-              }
-            : msg
-        )
-      );
     }
   };
 
-  const handleResetChat = async () => {
-    // Se c'è una chat aperta, semplicemente pulisci e esci dalla sessione
-    if (currentChatId) {
-      console.log('[HOME] Clearing current chat session:', currentChatId);
-      setCurrentChatId(null);
-    } else {
-      console.log('[HOME] Starting new chat (reset current chat)');
+  const cancelTextStream = () => {
+    activeStream.current?.abort();
+    activeStream.current = null;
+    setIsLoading(false);
+  };
 
-      try {
-        // Crea una nuova sessione chat sul server solo se non c'è una chat aperta
-        const chatId = await createNewChat();
-        setCurrentChatId(chatId);
-        console.log('✅ Nuova chat creata con ID:', chatId);
-      } catch (error) {
-        console.error('❌ Errore durante la creazione della nuova chat:', error);
-        // Continua comunque con il reset locale anche se fallisce la creazione sul server
-        setCurrentChatId(null);
-      }
-    }
+  const handleResetChat = () => {
+    const selection = ++chatSelection.current;
+    cancelTextStream();
+    setCurrentChatId(null);
+    setIsLoading(true);
 
     // Animazione di uscita per i messaggi
     Animated.parallel([
@@ -518,6 +483,7 @@ const HomeScreen = () => {
         useNativeDriver: true,
       }),
     ]).start(async () => {
+      if (selection !== chatSelection.current) return;
       // Reset dello stato dopo l'animazione
       setMessages([]);
       setMessage("");
@@ -545,37 +511,15 @@ const HomeScreen = () => {
     });
   };
 
-  const handleVoiceChatClose = () => {
-    setIsVoiceChatVisible(false);
-    setIsRecording(false);
-  };
-
-  const handleVoiceResponse = useCallback((response: string) => {
-    // Aggiungi la risposta vocale alla chat come messaggio del bot
-    const botMessage: Message = {
-      id: generateMessageId(),
-      text: response,
-      sender: "bot",
-      start_time: new Date(),
-      modelType: modelType,
-      isStreaming: false,
-      isComplete: true,
-    };
-
-    // Se è il primo messaggio, avvia l'animazione della chat
-    if (!chatStarted) {
-      startChatAnimation();
-    }
-
-    setMessages((prev) => [...prev, botMessage]);
-  }, [chatStarted, generateMessageId, startChatAnimation]);
+  const handleVoiceChatClose = () => setIsVoiceChatVisible(false);
 
   const handleChatHistoryPress = async (chatId: string) => {
-    console.log('[HOME] Opening chat history:', chatId);
-
+    const selection = ++chatSelection.current;
+    cancelTextStream();
+    setIsLoading(true);
     try {
-      // Recupera la chat con tutti i suoi messaggi dal server
       const chatData = await getChatWithMessages(chatId);
+      if (selection !== chatSelection.current) return;
 
       // Trasforma i messaggi dall'API al formato UI (con ricostruzione widget tool)
       const transformedMessages = reconstructMessagesFromHistory(
@@ -601,47 +545,21 @@ const HomeScreen = () => {
         title: chatData.title,
         messageCount: transformedMessages.length
       });
-    } catch (error) {
-      console.error('❌ Errore durante il caricamento della chat:', error);
-      Alert.alert(
-        'Errore',
-        'Impossibile caricare la chat. Riprova più tardi.',
-        [{ text: 'OK' }]
-      );
+    } catch {
+      if (selection === chatSelection.current) Alert.alert('Errore', 'Impossibile caricare la chat. Riprova più tardi.');
+    } finally {
+      if (selection === chatSelection.current) setIsLoading(false);
     }
   };
 
-  const handleNewChat = async () => {
-    // Se c'è una chat aperta, semplicemente pulisci e esci dalla sessione
-    if (currentChatId) {
-      console.log('[HOME] Clearing current chat session:', currentChatId);
-      setCurrentChatId(null);
-      setMessages([]);
-      setChatStarted(false);
-      setShowChatHistory(false);
-      console.log('✅ Chat pulita e uscito dalla sessione');
-      return;
-    }
-
-    // Altrimenti, crea una nuova sessione chat sul server
-    console.log('[HOME] Starting new chat from history');
-
-    try {
-      const chatId = await createNewChat();
-      setCurrentChatId(chatId);
-      setMessages([]);
-      setChatStarted(false);
-      setShowChatHistory(false);
-
-      console.log('✅ Nuova chat creata con ID:', chatId);
-    } catch (error) {
-      console.error('❌ Errore durante la creazione della nuova chat:', error);
-      // In caso di errore, continua comunque senza chat_id
-      setCurrentChatId(null);
-      setMessages([]);
-      setChatStarted(false);
-      setShowChatHistory(false);
-    }
+  const handleNewChat = () => {
+    ++chatSelection.current;
+    cancelTextStream();
+    setCurrentChatId(null);
+    setMessages([]);
+    setMessage('');
+    setChatStarted(false);
+    setShowChatHistory(false);
   };
 
   const handleToggleChatHistory = () => {
@@ -829,6 +747,8 @@ const HomeScreen = () => {
                           <TouchableOpacity
                             style={styles.attachButton}
                             onPress={handleVoicePress}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('voiceSession.title')}
                             activeOpacity={0.7}
                             disabled={isLoading || isInputFocused}
                           >
@@ -858,6 +778,8 @@ const HomeScreen = () => {
                     />
                     <TouchableOpacity
                       style={styles.sendButton}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('home.chat.send')}
                       onPress={() => handleSubmit()}
                       activeOpacity={0.7}
                       disabled={isLoading || !message.trim()}
@@ -956,6 +878,8 @@ const HomeScreen = () => {
                 <TouchableOpacity
                   style={styles.attachButton}
                   onPress={handleVoicePress}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('voiceSession.title')}
                   activeOpacity={0.7}
                   disabled={isLoading || isInputFocused}
                 >
@@ -986,6 +910,8 @@ const HomeScreen = () => {
               />
               <TouchableOpacity
                 style={styles.sendButton}
+                accessibilityRole="button"
+                accessibilityLabel={t('home.chat.send')}
                 onPress={() => handleSubmit()}
                 activeOpacity={0.7}
                 disabled={isLoading || !message.trim()}
@@ -1001,16 +927,7 @@ const HomeScreen = () => {
       </GestureDetector>
 
       {/* Voice Chat Modal */}
-      <VoiceChatModal
-        visible={isVoiceChatVisible}
-        onClose={handleVoiceChatClose}
-        onOpenCalendar={() => setIsVoiceCalendarVisible(true)}
-        isRecording={isRecording}
-      />
-      <VoiceCalendarModal
-        visible={isVoiceCalendarVisible}
-        onClose={() => setIsVoiceCalendarVisible(false)}
-      />
+      <VoiceChatModal visible={isVoiceChatVisible} onClose={handleVoiceChatClose} />
       </SafeAreaView>
     </GestureHandlerRootView>
   );

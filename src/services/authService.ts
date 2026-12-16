@@ -3,22 +3,8 @@ import axios from "./axiosInstance";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   STORAGE_KEYS,
-  DEFAULT_BASE_URL,
   API_ENDPOINTS,
 } from "../constants/authConstants";
-
-// Inizializzazione dell'app
-async function initializeAuth() {
-  // Carica la baseURL per axios (attualmente non utilizzata)
-  // const baseUrl = await AsyncStorage.getItem(STORAGE_KEYS.BASE_URL);
-
-  // Valore predefinito se non trovato
-  await AsyncStorage.setItem(STORAGE_KEYS.BASE_URL, DEFAULT_BASE_URL);
-  axios.defaults.baseURL = DEFAULT_BASE_URL;
-}
-
-// Esegui l'inizializzazione
-initializeAuth();
 
 // Funzioni di utilità per AsyncStorage
 async function getUserData() {
@@ -342,7 +328,13 @@ async function check_login() {
  *
  * @returns {Promise<Object>} - Un oggetto che contiene lo stato dell'operazione e i nuovi token
  */
-async function refreshToken() {
+let pendingRefresh: ReturnType<typeof performRefresh> | null = null;
+
+function refreshToken() {
+  return pendingRefresh ??= performRefresh().finally(() => { pendingRefresh = null; });
+}
+
+async function performRefresh() {
   try {
     const refreshToken = await AsyncStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN);
 
@@ -368,8 +360,11 @@ async function refreshToken() {
     );
 
     // Estrai i dati dalla risposta
-    const { bearer_token, refresh_token, bearerDuration, refreshDuration } =
-      response.data;
+    const { bearer_token, refresh_token, bearerDuration, refreshDuration } = response.data;
+    if (typeof bearer_token !== 'string' || !bearer_token ||
+        await AsyncStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN) !== refreshToken) {
+      return { success: false, message: 'Sessione cambiata durante il rinnovo' };
+    }
 
     // Calcola le date di scadenza
     const currentTime = dayjs();
@@ -417,12 +412,6 @@ async function refreshToken() {
  */
 async function loadStoredData() {
   try {
-    // Caricare i dati di configurazione di base
-    const baseUrl = await AsyncStorage.getItem(STORAGE_KEYS.BASE_URL);
-    if (baseUrl) {
-      axios.defaults.baseURL = baseUrl;
-    }
-
     // Verificare se ci sono dati di autenticazione salvati
     const userData = await getUserData();
     return userData !== null;
@@ -860,7 +849,6 @@ export {
   refreshToken,
   loadStoredData,
   logout,
-  initializeAuth,
   checkAndRefreshAuth,
   sendVerificationEmail,
   checkEmailVerificationStatus,
