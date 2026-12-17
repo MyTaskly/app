@@ -27,6 +27,22 @@ export interface TasksCache {
   version: number;
 }
 
+// Deduplica i task per task_id (o id), tenendo l'ultima occorrenza
+function dedupeTasks(tasks: Task[]): { tasks: Task[]; hasDuplicates: boolean } {
+  const taskMap = new Map<string | number, Task>();
+  let hasDuplicates = false;
+  tasks.forEach((task) => {
+    const taskId = task.task_id || task.id;
+    if (taskId) {
+      if (taskMap.has(taskId)) {
+        hasDuplicates = true;
+      }
+      taskMap.set(taskId, task);
+    }
+  });
+  return { tasks: Array.from(taskMap.values()), hasDuplicates };
+}
+
 export interface OfflineChange {
   id: string;
   type: 'CREATE' | 'UPDATE' | 'DELETE';
@@ -45,6 +61,9 @@ class TaskCacheService {
   // In-memory cache per evitare letture ripetute da AsyncStorage
   private memoryCache: { tasks: Task[]; categories: Category[]; timestamp: number } | null = null;
   private memoryCacheTTL = 2000; // 2 secondi TTL per memoria cache
+  // Cresce a ogni scrittura: una lettura iniziata prima di un salvataggio non
+  // deve rimettere in memoria i dati che ha letto, ormai vecchi
+  private cacheGeneration = 0;
 
   static getInstance(): TaskCacheService {
     if (!TaskCacheService.instance) {
@@ -56,6 +75,7 @@ class TaskCacheService {
   // Invalida la memory cache (da chiamare dopo modifiche)
   private invalidateMemoryCache(): void {
     this.memoryCache = null;
+    this.cacheGeneration++;
   }
 
   // Metodo interno per salvare direttamente senza confronto (evita loop ricorsivi)
@@ -100,12 +120,13 @@ class TaskCacheService {
   // Carica i task dalla cache AsyncStorage (con memory cache)
   async getCachedTasks(): Promise<Task[]> {
     try {
-      // Controlla memory cache prima
+      // Controlla memory cache prima (copia: chi modifica l'array non tocca la cache)
       const now = Date.now();
       if (this.memoryCache && (now - this.memoryCache.timestamp) < this.memoryCacheTTL) {
-        return this.memoryCache.tasks;
+        return [...this.memoryCache.tasks];
       }
 
+      const generation = this.cacheGeneration;
       const cachedData = await AsyncStorage.getItem(CACHE_KEYS.TASKS_CACHE);
 
       if (!cachedData) {
@@ -122,35 +143,32 @@ class TaskCacheService {
       }
 
       // Deduplica i task basandosi su task_id (mantieni solo l'ultimo)
-      const taskMap = new Map<string | number, Task>();
-      let hasDuplicates = false;
-      cache.tasks.forEach((task) => {
-        const taskId = task.task_id || task.id;
-        if (taskId) {
-          if (taskMap.has(taskId)) {
-            hasDuplicates = true;
-          }
-          taskMap.set(taskId, task);
-        }
-      });
-
-      const deduplicatedTasks = Array.from(taskMap.values());
+      const { tasks: deduplicatedTasks, hasDuplicates } = dedupeTasks(cache.tasks || []);
 
       if (hasDuplicates) {
-        console.log(`[CACHE] 🧹 Rimossi ${cache.tasks.length - deduplicatedTasks.length} duplicati dalla cache`);
-        // Salva immediatamente la cache pulita usando il metodo diretto (evita loop ricorsivo)
-        const categories = cache.categories || [];
-        await this._saveTasksDirect(deduplicatedTasks, categories);
+        console.log(`[CACHE] 🧹 Rimossi ${(cache.tasks || []).length - deduplicatedTasks.length} duplicati dalla cache`);
+        // La pulizia passa dalla coda dei salvataggi e rilegge i dati: scritta
+        // fuori coda poteva sovrascrivere un salvataggio concorrente con la
+        // copia letta qui, già vecchia
+        await this.runExclusive(async () => {
+          const { tasks: currentTasks, categories } = await this._getCachedTasksRaw();
+          const deduped = dedupeTasks(currentTasks);
+          if (deduped.hasDuplicates) {
+            await this._saveTasksDirect(deduped.tasks, categories);
+          }
+        }).catch(() => undefined);
       }
 
-      // Aggiorna memory cache
-      this.memoryCache = {
-        tasks: deduplicatedTasks,
-        categories: cache.categories || [],
-        timestamp: now
-      };
+      // Aggiorna memory cache solo se nel frattempo nessuno ha scritto
+      if (generation === this.cacheGeneration) {
+        this.memoryCache = {
+          tasks: deduplicatedTasks,
+          categories: cache.categories || [],
+          timestamp: now
+        };
+      }
 
-      return deduplicatedTasks;
+      return [...deduplicatedTasks];
     } catch (error) {
       console.error('[CACHE] Errore nel caricamento dalla cache:', error);
       return [];
@@ -559,9 +577,19 @@ class TaskCacheService {
       if (includeOfflineChanges) {
         keys.push(CACHE_KEYS.OFFLINE_CHANGES);
       }
-      await AsyncStorage.multiRemove(keys);
-      // Invalida memory cache
-      this.invalidateMemoryCache();
+      // In coda ai salvataggi: un salvataggio in corso non può ripopolare la
+      // cache appena pulita (es. al logout)
+      await this.runExclusive(async () => {
+        if (includeOfflineChanges) {
+          // Anche la coda offline ha il suo lock (nessuna sua operazione usa
+          // quello della cache, quindi l'annidamento non può bloccarsi)
+          await this.runOfflineExclusive(() => AsyncStorage.multiRemove(keys));
+        } else {
+          await AsyncStorage.multiRemove(keys);
+        }
+        // Invalida memory cache
+        this.invalidateMemoryCache();
+      });
       console.log('[CACHE] Cache completamente pulita');
     } catch (error) {
       console.error('[CACHE] Errore nella pulizia cache:', error);
