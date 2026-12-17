@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { StyleSheet, View, Text, Animated, ActivityIndicator, TouchableOpacity } from 'react-native';
 import { CreationWidgetCardProps } from '../types';
+import { readToolArgumentStrings } from '../utils/toolArguments';
 import { Ionicons } from '@expo/vector-icons';
 
 /**
@@ -81,15 +82,7 @@ const CreationWidgetCard: React.FC<CreationWidgetCardProps> = ({ widget, onPress
     let subtitle = '';
     let icon: keyof typeof Ionicons.glyphMap = 'checkmark-circle';
 
-    // Parse toolArgs per ottenere i dati originali della richiesta
-    let toolArgsData: any = {};
-    if (widget.toolArgs) {
-      try {
-        toolArgsData = JSON.parse(widget.toolArgs);
-      } catch (e) {
-        console.error('[CreationWidgetCard] Error parsing toolArgs:', e);
-      }
-    }
+    const toolArgsData = readToolArgumentStrings(widget.toolArgs);
 
     if (output.type === 'task_created') {
       // Usa il titolo dai toolArgs (dati originali della richiesta)

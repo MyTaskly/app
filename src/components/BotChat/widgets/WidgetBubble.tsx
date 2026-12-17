@@ -1,6 +1,6 @@
 import React from 'react';
-import { View } from 'react-native';
 import { WidgetBubbleProps } from '../types';
+import { readToolArgumentStrings } from '../utils/toolArguments';
 import CreationWidgetCard from './CreationWidgetCard';
 import VisualizationWidget from './VisualizationWidget';
 
@@ -33,15 +33,7 @@ const WidgetBubble: React.FC<WidgetBubbleProps> = ({ widget, onOpenVisualization
 
     const output = widget.toolOutput;
 
-    // Parse toolArgs per ottenere i dati originali della richiesta
-    let toolArgsData: any = {};
-    if (widget.toolArgs) {
-      try {
-        toolArgsData = JSON.parse(widget.toolArgs);
-      } catch (e) {
-        console.error('[WidgetBubble] Error parsing toolArgs:', e);
-      }
-    }
+    const toolArgsData = readToolArgumentStrings(widget.toolArgs);
 
     // Determina tipo e item in base al tipo di output
     if (output.type === 'task_created' && output.task) {
@@ -83,8 +75,6 @@ const WidgetBubble: React.FC<WidgetBubbleProps> = ({ widget, onOpenVisualization
           // Riferimento al widget sorgente per aggiornamento inline dopo modifica
           _sourceWidgetId: widget.id,
         };
-        console.log('[WidgetBubble] Category item to pass:', categoryItem);
-        console.log('[WidgetBubble] toolArgsData:', toolArgsData);
         onCategoryPress(categoryItem);
       }
     } else if (output.type === 'note_created' && output.note && onOpenItemDetail) {
