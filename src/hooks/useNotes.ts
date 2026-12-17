@@ -184,13 +184,19 @@ export function useNotes(
         color,
       });
 
+      // Dati inviati al server (lo zIndex è solo locale)
+      const noteToSave: Note = {
+        id: tempId,
+        text: text.trim(),
+        position,
+        color,
+        zIndex: 1,
+      };
+
       // Usa setState con funzione per evitare dipendenze dallo state
       setState((prevState) => {
         const newNote: Note = {
-          id: tempId,
-          text: text.trim(),
-          position,
-          color,
+          ...noteToSave,
           zIndex: prevState.nextZIndex,
         };
 
@@ -207,36 +213,26 @@ export function useNotes(
         };
       });
 
+      // Chiamata API fuori dagli updater di setState: gli updater devono essere puri
+      // (React può eseguirli più volte, es. in StrictMode) e la nota veniva creata due volte
       try {
-        // Ottieni lo state aggiornato per la chiamata API
-        setState((prevState) => {
-          const newNote = prevState.notes.find((note) => note.id === tempId);
-          if (newNote) {
-            // Chiamata asincrona per salvare
-            addNote(newNote)
-              .then((savedNote) => {
-                setState((currentState) => ({
-                  ...currentState,
-                  notes: currentState.notes.map((note) =>
-                    note.id === tempId ? { ...note, id: savedNote.id } : note
-                  ),
-                }));
-              })
-              .catch((error) => {
-                console.error("Errore nel salvataggio della nota:", error);
-                setState((currentState) => ({
-                  ...currentState,
-                  notes: currentState.notes.filter(
-                    (note) => note.id !== tempId
-                  ),
-                  error: "Impossibile salvare la nota",
-                }));
-              });
-          }
-          return prevState;
-        });
+        const savedNote = await addNote(noteToSave);
+        if (!savedNote) {
+          throw new Error("Utente non autenticato");
+        }
+        setState((currentState) => ({
+          ...currentState,
+          notes: currentState.notes.map((note) =>
+            note.id === tempId ? { ...note, id: savedNote.id } : note
+          ),
+        }));
       } catch (error: any) {
         console.error("Errore nel salvataggio della nota:", error);
+        setState((currentState) => ({
+          ...currentState,
+          notes: currentState.notes.filter((note) => note.id !== tempId),
+          error: "Impossibile salvare la nota",
+        }));
       }
     },
     [generateRandomPosition, getRandomColor]

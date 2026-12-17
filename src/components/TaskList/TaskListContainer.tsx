@@ -427,8 +427,20 @@ export const TaskListContainer = ({
     }
   };
 
+  // I task ricorrenti (da /tasks/recurring/) hanno id "recurring_<id>" e vanno gestiti con
+  // recurringTaskService: prima finivano nei metodi dei task normali (DELETE /tasks/recurring_5
+  // -> errore 422, completamento -> "Task non trovato nella cache", modifica mai salvata)
+  const getRecurringTaskId = (taskId: number | string): number | null => {
+    if (typeof taskId === 'string' && taskId.startsWith('recurring_')) {
+      const parsed = parseInt(taskId.slice('recurring_'.length), 10);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  };
+
   // Funzione per gestire l'eliminazione del task
   const handleTaskDelete = async (taskId: number | string) => {
+    const recurringId = getRecurringTaskId(taskId);
     try {
       // Aggiorniamo subito la lista locale per un feedback immediato
       setTasks(prevTasks => prevTasks.filter(task =>
@@ -443,9 +455,17 @@ export const TaskListContainer = ({
       }
 
       // Inviamo la richiesta di eliminazione al server in background
+      if (recurringId !== null) {
+        await recurringTaskService.deleteRecurringTask(recurringId);
+        return;
+      }
       await taskService.deleteTask(taskId);
     } catch (error) {
       console.error("Errore nell'eliminazione del task:", error);
+      if (recurringId !== null) {
+        // Ripristina la lista reale (il task ricorrente non è stato eliminato)
+        fetchTasks();
+      }
       // Informiamo l'utente dell'errore ma non ripristiniamo il task
       Alert.alert(
         "Avviso",
@@ -457,6 +477,23 @@ export const TaskListContainer = ({
   // Funzione per gestire la modifica del task
   const handleTaskEdit = async (taskId: number | string, updatedTaskData: TaskType) => {
     try {
+      const recurringId = getRecurringTaskId(taskId);
+      if (recurringId !== null) {
+        await recurringTaskService.updateRecurringTask(recurringId, {
+          title: updatedTaskData.title,
+          description: updatedTaskData.description ?? null,
+          priority: updatedTaskData.priority as any,
+          ...(updatedTaskData.recurrence_pattern ? { recurrence_pattern: updatedTaskData.recurrence_pattern as any } : {}),
+          ...(updatedTaskData.recurrence_interval ? { interval: updatedTaskData.recurrence_interval } : {}),
+          ...(updatedTaskData.recurrence_days_of_week ? { days_of_week: updatedTaskData.recurrence_days_of_week } : {}),
+          ...(updatedTaskData.recurrence_end_type ? { end_type: updatedTaskData.recurrence_end_type as any } : {}),
+          ...(updatedTaskData.recurrence_end_date ? { end_date: updatedTaskData.recurrence_end_date } : {}),
+          ...(updatedTaskData.recurrence_end_count ? { end_count: updatedTaskData.recurrence_end_count } : {}),
+        });
+        fetchTasks();
+        return;
+      }
+
       // Prepara il task aggiornato mantenendo l'ID originale
       const taskToUpdate = {
         ...updatedTaskData,
@@ -507,6 +544,13 @@ export const TaskListContainer = ({
   // Gestisce il toggle del completamento dei task
   const handleTaskComplete = async (taskId: number | string) => {
     try {
+      const recurringId = getRecurringTaskId(taskId);
+      if (recurringId !== null) {
+        // Completa l'occorrenza corrente: il server calcola la prossima scadenza
+        await recurringTaskService.completeRecurringTask(recurringId);
+        fetchTasks();
+        return;
+      }
       await taskService.completeTask(taskId);
       // L'aggiornamento dello stato avverrà tramite l'evento TASK_UPDATED emesso dal servizio
     } catch (error) {

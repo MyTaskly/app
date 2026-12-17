@@ -28,6 +28,28 @@ function getServices() {
   return { cacheService, syncManager };
 }
 
+// Un'operazione va salvata offline solo se il server non è raggiungibile (nessuna risposta)
+// o ha avuto un errore temporaneo (5xx). Un rifiuto del server (4xx: task inesistente,
+// permessi in sola lettura, dati non validi...) verrebbe rifiutato di nuovo ad ogni sync:
+// in quel caso l'errore va propagato e la modifica locale annullata.
+function shouldSaveOffline(error: any): boolean {
+  const status = error?.response?.status;
+  return !status || status >= 500;
+}
+
+// ID temporaneo assegnato ai task creati offline e non ancora inviati al server
+function isTempTaskId(taskId: unknown): boolean {
+  return typeof taskId === 'string' && taskId.startsWith('temp_');
+}
+
+// Trova un task in cache confrontando gli ID come stringhe (gli ID possono arrivare come "12" o 12)
+async function findCachedTask(taskId: string | number): Promise<Task | undefined> {
+  const cachedTasks = await getServices().cacheService.getCachedTasks();
+  return cachedTasks.find(task =>
+    String(task.id) === String(taskId) || String(task.task_id) === String(taskId)
+  );
+}
+
 // Definizione dell'interfaccia Task
 export interface Task {
   title: string;
@@ -253,7 +275,9 @@ export async function getTasks(categoryIdentifier?: string | number, useCache: b
       if (categoryIdentifier !== undefined) {
         console.log(`[TASK_SERVICE] Fallback cache per categoria: "${categoryIdentifier}"`);
         const filteredTasks = cachedTasks.filter(task => {
-          if (task.category_id !== undefined && task.category_id === categoryIdentifier) {
+          // Confronto come stringhe: categoryIdentifier può essere "84" e category_id 84
+          if (task.category_id !== undefined && task.category_id !== null &&
+              String(task.category_id) === String(categoryIdentifier)) {
             return true;
           }
           if (typeof categoryIdentifier === 'string') {
@@ -272,7 +296,9 @@ export async function getTasks(categoryIdentifier?: string | number, useCache: b
       return cachedTasks;
     }
 
-    return [];
+    // Senza cache propaga l'errore: una lista vuota sarebbe indistinguibile da
+    // "nessun task" e getAllTasks(false) la salverebbe come snapshot del server
+    throw error;
   }
 }
 
@@ -379,6 +405,11 @@ export async function getAllTasks(useCache: boolean = true) {
           }
         } catch (error) {
           console.warn(`Errore nel recupero task per categoria ${category.name}:`, error);
+          // Errore di rete/server durante un fetch "forzato": interrompi invece di restituire
+          // una lista parziale (verrebbe salvata come snapshot, perdendo i task mancanti)
+          if (!useCache && shouldSaveOffline(error)) {
+            throw error;
+          }
         }
       }
     }
@@ -416,7 +447,9 @@ export async function getAllTasks(useCache: boolean = true) {
       return cachedTasks;
     }
     
-    return [];
+    // Senza cache propaga l'errore: chi chiama (sync) salverebbe la lista vuota come
+    // snapshot del server, cancellando tutti i task dalla cache locale
+    throw error;
   }
 }
 
@@ -444,6 +477,15 @@ export async function updateTask(
       taskData.duration_minutes = updatedTask.duration_minutes;
     }
 
+    // Il server interpreta null come "non modificare" (per compatibilità): i campi
+    // svuotati esplicitamente vanno elencati in clear_fields, altrimenti restano invariati
+    const clearFields = (['description', 'end_time', 'duration_minutes'] as const).filter(
+      field => field in updatedTask && !(updatedTask as any)[field]
+    );
+    if (clearFields.length > 0) {
+      taskData.clear_fields = clearFields;
+    }
+
     // Usa category_id se disponibile (preferito), altrimenti fallback su category_name
     if (updatedTask.category_id !== undefined) {
       taskData.category_id = updatedTask.category_id;
@@ -453,11 +495,25 @@ export async function updateTask(
 
     console.log("Updating task with data:", taskData); // Log per debug
 
-    // Aggiorna immediatamente la cache locale per UI reattiva
-    const fullUpdatedTask = { ...updatedTask, id: taskId, task_id: taskId } as Task;
+    // Aggiorna immediatamente la cache locale per UI reattiva.
+    // L'aggiornamento può essere parziale (es. solo lo status): va unito al task in cache,
+    // altrimenti la cache (e la UI tramite l'evento) perdono titolo, categoria, ecc.
+    const previousTask = await findCachedTask(taskId);
+    const fullUpdatedTask = {
+      ...(previousTask || {}),
+      ...updatedTask,
+      id: previousTask?.id ?? taskId,
+      task_id: previousTask?.task_id ?? taskId,
+    } as Task;
     await getServices().cacheService.updateTaskInCache(fullUpdatedTask);
 
     try {
+      // Task creato offline e non ancora inviato: il server non lo conosce ancora,
+      // l'aggiornamento verrà inviato dopo la sua creazione
+      if (isTempTaskId(taskId)) {
+        throw new Error('Task non ancora sincronizzato con il server');
+      }
+
       // Prova a inviare al server
       const response = await axios.put(`/tasks/${taskId}`, taskData, {
         headers: {
@@ -466,11 +522,21 @@ export async function updateTask(
       });
       
       // Emetti evento per aggiornamento UI
-      console.log('[TASK_SERVICE] Emitting TASK_UPDATED event for:', response.data.title || taskData.title);
-      emitTaskUpdated({ ...taskData, id: taskId, task_id: taskId, ...response.data });
+      console.log('[TASK_SERVICE] Emitting TASK_UPDATED event for:', fullUpdatedTask.title);
+      emitTaskUpdated(fullUpdatedTask);
       
-      return response.data;
+      // Il server risponde solo { message, task_id }: restituisci il task completo
+      return { ...fullUpdatedTask, task_id: response.data?.task_id ?? fullUpdatedTask.task_id };
     } catch (networkError) {
+      if (!isTempTaskId(taskId) && !shouldSaveOffline(networkError)) {
+        // Il server ha rifiutato la modifica: ripristina la versione precedente in cache
+        if (previousTask) {
+          await getServices().cacheService.updateTaskInCache(previousTask);
+          emitTaskUpdated(previousTask);
+        }
+        throw networkError;
+      }
+
       console.log('[TASK_SERVICE] Errore di rete, salvataggio offline per updateTask', networkError);
       
       // Salva la modifica offline
@@ -500,10 +566,7 @@ export async function completeTask(taskId: string | number) {
     
     // 1. OPTIMISTIC UPDATE: Aggiorna immediatamente la cache locale e l'UI
     const { cacheService } = getServices();
-    const cachedTasks = await cacheService.getCachedTasks();
-    const taskToUpdate = cachedTasks.find(task => 
-      task.id === taskId || task.task_id === taskId
-    );
+    const taskToUpdate = await findCachedTask(taskId);
     
     if (!taskToUpdate) {
       throw new Error("Task non trovato nella cache per completamento optimistic");
@@ -523,6 +586,9 @@ export async function completeTask(taskId: string | number) {
     
     // 2. CONFERMA DAL SERVER: Prova a confermare con il server
     try {
+      if (isTempTaskId(taskId)) {
+        throw new Error('Task non ancora sincronizzato con il server');
+      }
       console.log("[TASK_SERVICE] Confermando completamento con il server...");
       
       const response = await axios.put(`/tasks/${taskId}`, {
@@ -555,24 +621,26 @@ export async function completeTask(taskId: string | number) {
       return finalTask;
       
     } catch (serverError) {
+      if (isTempTaskId(taskId) || shouldSaveOffline(serverError)) {
+        // 3a. OFFLINE: mantieni lo stato ottimistico e salva la modifica per il prossimo sync.
+        // (Prima veniva fatto il rollback E salvata la modifica offline: la UI mostrava il
+        // task non completato, ma al sync successivo risultava completato.)
+        await getServices().syncManager.saveOfflineChange('UPDATE', 'TASK', {
+          id: taskId,
+          task_id: taskId,
+          status: "Completato"
+        });
+        console.log("[TASK_SERVICE] Server non raggiungibile, completamento salvato per sync offline");
+        return optimisticTask;
+      }
+
       console.error("[TASK_SERVICE] ❌ Errore server nel completamento, rollback:", serverError);
       
-      // 3. ROLLBACK: Ripristina lo stato precedente
+      // 3b. ROLLBACK: il server ha rifiutato la modifica, ripristina lo stato precedente
       const rollbackTask = { ...taskToUpdate, status: previousStatus, isOptimistic: false };
       await cacheService.updateTaskInCache(rollbackTask);
       emitTaskUpdated(rollbackTask);
-      
-      // Salva come modifica offline per retry successivo
-      await getServices().syncManager.saveOfflineChange('UPDATE', 'TASK', {
-        id: taskId,
-        task_id: taskId,
-        status: "Completato"
-      });
-      
-      console.log("[TASK_SERVICE] Rollback completato, operazione salvata per sync offline");
-      
-      // Non lanciare errore perché l'operazione è comunque salvata offline
-      return rollbackTask;
+      throw serverError;
     }
     
   } catch (error) {
@@ -588,10 +656,7 @@ export async function disCompleteTask(taskId: string | number) {
     
     // 1. OPTIMISTIC UPDATE: Aggiorna immediatamente la cache locale e l'UI
     const { cacheService } = getServices();
-    const cachedTasks = await cacheService.getCachedTasks();
-    const taskToUpdate = cachedTasks.find(task => 
-      task.id === taskId || task.task_id === taskId
-    );
+    const taskToUpdate = await findCachedTask(taskId);
     
     if (!taskToUpdate) {
       throw new Error("Task non trovato nella cache per riapertura optimistic");
@@ -611,6 +676,9 @@ export async function disCompleteTask(taskId: string | number) {
     
     // 2. CONFERMA DAL SERVER: Prova a confermare con il server
     try {
+      if (isTempTaskId(taskId)) {
+        throw new Error('Task non ancora sincronizzato con il server');
+      }
       console.log("[TASK_SERVICE] Confermando riapertura con il server...");
       
       const response = await axios.put(`/tasks/${taskId}`, {
@@ -643,24 +711,24 @@ export async function disCompleteTask(taskId: string | number) {
       return finalTask;
       
     } catch (serverError) {
+      if (isTempTaskId(taskId) || shouldSaveOffline(serverError)) {
+        // 3a. OFFLINE: mantieni lo stato ottimistico e salva la modifica per il prossimo sync
+        await getServices().syncManager.saveOfflineChange('UPDATE', 'TASK', {
+          id: taskId,
+          task_id: taskId,
+          status: "In sospeso"
+        });
+        console.log("[TASK_SERVICE] Server non raggiungibile, riapertura salvata per sync offline");
+        return optimisticTask;
+      }
+
       console.error("[TASK_SERVICE] ❌ Errore server nella riapertura, rollback:", serverError);
       
-      // 3. ROLLBACK: Ripristina lo stato precedente
+      // 3b. ROLLBACK: il server ha rifiutato la modifica, ripristina lo stato precedente
       const rollbackTask = { ...taskToUpdate, status: previousStatus, isOptimistic: false };
       await cacheService.updateTaskInCache(rollbackTask);
       emitTaskUpdated(rollbackTask);
-      
-      // Salva come modifica offline per retry successivo
-      await getServices().syncManager.saveOfflineChange('UPDATE', 'TASK', {
-        id: taskId,
-        task_id: taskId,
-        status: "In sospeso"
-      });
-      
-      console.log("[TASK_SERVICE] Rollback completato, operazione salvata per sync offline");
-      
-      // Non lanciare errore perché l'operazione è comunque salvata offline
-      return rollbackTask;
+      throw serverError;
     }
     
   } catch (error) {
@@ -673,9 +741,22 @@ export async function disCompleteTask(taskId: string | number) {
 export async function deleteTask(taskId: string | number) {
   try {
     console.log("Eliminazione dell'impegno con ID:", taskId);
+
+    const { cacheService } = getServices();
+    const previousTask = await findCachedTask(taskId);
+
+    // Task creato offline e mai inviato al server: basta annullare le modifiche in coda
+    // (prima veniva accodata una DELETE con l'ID temporaneo, mentre la CREATE in coda
+    // ricreava comunque il task sul server al sync successivo)
+    if (isTempTaskId(taskId)) {
+      await cacheService.removePendingChangesForTask(taskId);
+      await cacheService.removeTaskFromCache(taskId);
+      emitTaskDeleted(taskId);
+      return { success: true, offline: true };
+    }
     
     // Rimuovi immediatamente dalla cache locale per UI reattiva
-    await getServices().cacheService.removeTaskFromCache(taskId);
+    await cacheService.removeTaskFromCache(taskId);
     
     try {
       // Prova a eliminare dal server
@@ -691,6 +772,22 @@ export async function deleteTask(taskId: string | number) {
       
       return response.data;
     } catch (networkError) {
+      const status = networkError?.response?.status;
+      if (status === 404) {
+        // Già eliminato sul server
+        emitTaskDeleted(taskId);
+        return { success: true };
+      }
+      if (!shouldSaveOffline(networkError)) {
+        // Eliminazione rifiutata dal server (es. categoria condivisa in sola lettura):
+        // ripristina il task in cache e propaga l'errore
+        if (previousTask) {
+          await cacheService.updateTaskInCache(previousTask);
+          emitTaskAdded(previousTask);
+        }
+        throw networkError;
+      }
+
       console.log('[TASK_SERVICE] Errore di rete, salvataggio offline per deleteTask', networkError);
 
       // Salva l'eliminazione offline
@@ -839,10 +936,19 @@ export async function addTask(task: Task) {
       
       return response.data;
     } catch (networkError) {
+      if (!shouldSaveOffline(networkError)) {
+        // Creazione rifiutata dal server (es. dati non validi): niente coda offline,
+        // rimuovi il task temporaneo e propaga l'errore
+        await getServices().cacheService.removeTaskFromCache(tempId);
+        emitTaskDeleted(tempId);
+        throw networkError;
+      }
+
       console.log('[TASK_SERVICE] Errore di rete, salvataggio offline per addTask', networkError);
 
-      // Salva l'aggiunta offline
-      await getServices().syncManager.saveOfflineChange('CREATE', 'TASK', data);
+      // Salva l'aggiunta offline (con il tempId, per sostituire il task temporaneo
+      // con quello reale quando verrà creato sul server)
+      await getServices().syncManager.saveOfflineChange('CREATE', 'TASK', { ...data, tempId });
       
       // Emetti evento anche per task offline
       console.log('[TASK_SERVICE] Emitting TASK_ADDED event for offline task:', tempTask.title);
@@ -1041,6 +1147,9 @@ export async function syncAllData() {
   try {
     console.log('[SYNC] 📱 Avvio sincronizzazione completa dati...');
 
+    // Invia prima le modifiche fatte offline, così lo snapshot del server le include
+    await getServices().syncManager.flushOfflineChanges();
+
     // Fetch di tutti i dati in parallelo
     const [allTasks, allCategories] = await Promise.all([
       getAllTasks(false), // forza il fetch dall'API
@@ -1051,11 +1160,13 @@ export async function syncAllData() {
 
     // Salva tutto nella cache
     if (allTasks.length > 0 || allCategories.length > 0) {
-      await getServices().cacheService.saveTasks(allTasks, allCategories);
+      // Preserva i task creati offline non ancora inviati al server
+      const savedTasks = await getServices().cacheService.saveServerSnapshot(allTasks, allCategories);
       console.log('[SYNC] 💾 Dati salvati nella cache locale');
 
       // Emetti evento per notificare la sincronizzazione
-      emitTasksSynced(allTasks, allCategories);
+      emitTasksSynced(savedTasks, allCategories);
+      return { tasks: savedTasks, categories: allCategories };
     }
 
     return { tasks: allTasks, categories: allCategories };

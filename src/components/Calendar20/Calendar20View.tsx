@@ -66,12 +66,36 @@ const Calendar20View: React.FC<Calendar20ViewProps> = ({ onClose }) => {
     return rawTasks.map(task => {
       const categoryName = task.category_name || '';
       const displayColor = colorService.getColor(categoryName);
-      const startDayjs = task.start_time ? dayjs(task.start_time) : dayjs();
-      const endDayjs = task.end_time ? dayjs(task.end_time) : startDayjs;
+      // start_time è impostato dal server alla data di CREAZIONE del task, end_time è la
+      // scadenza. Prima il blocco veniva posizionato all'ora di creazione (anche se in un
+      // altro giorno) e la durata (duration_minutes) partiva da lì invece che dalla scadenza.
+      const dueDayjs = task.end_time ? dayjs(task.end_time) : null;
+      const rawStart = task.start_time ? dayjs(task.start_time) : null;
+      const hasDuration = typeof task.duration_minutes === 'number' && task.duration_minutes > 0;
+      let startDayjs: dayjs.Dayjs;
+      let endDayjs: dayjs.Dayjs;
+      if (dueDayjs) {
+        if (hasDuration) {
+          // Come per la sincronizzazione con Google Calendar: l'evento inizia alla scadenza
+          // e dura duration_minutes (senza sconfinare nel giorno successivo)
+          startDayjs = dueDayjs;
+          const durationEnd = dueDayjs.add(task.duration_minutes as number, 'minute');
+          endDayjs = durationEnd.isSame(dueDayjs, 'day') ? durationEnd : dueDayjs.endOf('day');
+        } else if (rawStart && rawStart.isSame(dueDayjs, 'day') && rawStart.isBefore(dueDayjs)) {
+          startDayjs = rawStart;
+          endDayjs = dueDayjs;
+        } else {
+          startDayjs = dueDayjs;
+          endDayjs = dueDayjs;
+        }
+      } else {
+        startDayjs = rawStart ?? dayjs();
+        endDayjs = startDayjs;
+      }
       const computedDuration = endDayjs.diff(startDayjs, 'minute');
       // Use server-provided duration_minutes if available, otherwise compute from dates
-      const durationMinutes = (task.duration_minutes && task.duration_minutes > 0)
-        ? task.duration_minutes
+      const durationMinutes = hasDuration
+        ? (task.duration_minutes as number)
         : computedDuration;
       // Tasks are shown only on their due date (end_time), so multi-day spanning is disabled
       const isMultiDay = false;
@@ -244,8 +268,8 @@ const Calendar20View: React.FC<Calendar20ViewProps> = ({ onClose }) => {
   }, []);
 
   const handleTaskPress = useCallback((task: CalendarTask) => {
-    // Navigate to day view for the task
-    setCurrentDate(task.startDayjs);
+    // Navigate to day view for the task (i task sono mostrati nel giorno di scadenza)
+    setCurrentDate(task.endDayjs);
     if (viewType === 'month') {
       setViewType('day');
     }
@@ -399,7 +423,7 @@ const Calendar20View: React.FC<Calendar20ViewProps> = ({ onClose }) => {
         tasks={calendarTasks}
         onTaskPress={(task) => {
           setSearchVisible(false);
-          setCurrentDate(task.startDayjs);
+          setCurrentDate(task.endDayjs);
           setViewType('day');
         }}
         onClose={() => setSearchVisible(false)}

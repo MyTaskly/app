@@ -127,4 +127,6 @@ const styles = StyleSheet.create({
   },
 });
 
+InlineTaskPreview.displayName = 'InlineTaskPreview';
+
 export default InlineTaskPreview;

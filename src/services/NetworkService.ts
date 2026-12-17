@@ -1,4 +1,4 @@
-import { DEFAULT_BASE_URL } from '../constants/authConstants';
+import { API_BASE_URL } from '../constants/authConstants';
 
 interface NetworkState {
   isConnected: boolean;
@@ -29,20 +29,24 @@ class NetworkService {
   }
 
   private async checkBackendHealth(): Promise<boolean> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-
-      const response = await fetch(`${DEFAULT_BASE_URL}/support/health`, {
-        method: 'HEAD',
+      // GET sulla root pubblica del backend configurato.
+      // Prima: HEAD su /support/health -> il server blocca tutte le HEAD (405) e quella route
+      // richiede anche X-API-Key, quindi il controllo falliva SEMPRE: l'app risultava offline
+      // e la coda di sincronizzazione offline non veniva mai inviata.
+      const response = await fetch(`${API_BASE_URL}/`, {
+        method: 'GET',
         cache: 'no-cache',
         signal: controller.signal
       });
-
-      clearTimeout(timeoutId);
-      return response.ok;
+      // Qualsiasi risposta non 5xx significa che il server è raggiungibile
+      return response.status < 500;
     } catch {
       return false;
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 

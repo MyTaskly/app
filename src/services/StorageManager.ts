@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { CACHE_KEYS } from "./TaskCacheService";
+import { STORAGE_KEYS } from "../constants/authConstants";
 
 export interface StorageInfo {
   totalSize: number;
@@ -139,13 +140,10 @@ export class StorageManager {
             keysToRemove.push(key);
           }
         } catch {
-          // Se non riesce a parsare, considera la chiave per la rimozione
-          console.warn(
-            `[STORAGE] Chiave ${key} non parsabile, marcata per rimozione`
-          );
-          if (!this.isSystemKey(key)) {
-            keysToRemove.push(key);
-          }
+          // Valore non JSON (token, nomi utente, preferenze salvate come stringa...):
+          // non ha un timestamp, quindi non può essere considerato "vecchio". Prima veniva
+          // rimosso, cancellando ad esempio il token di accesso (logout forzato).
+          continue;
         }
       }
 
@@ -245,14 +243,18 @@ export class StorageManager {
 
   // Controlla se una chiave è di sistema (non deve essere rimossa)
   private isSystemKey(key: string): boolean {
-    const systemKeys = [
-      "USER_TOKEN",
-      "USER_NAME",
-      "USER_ID",
-      "AUTH_TOKEN",
-      "REFRESH_TOKEN",
+    // Le chiavi reali sono del tipo "auth.bearerToken", "config.baseUrl", "@mytaskly:...":
+    // il vecchio controllo (USER_TOKEN, AUTH_TOKEN, ...) non corrispondeva a nessuna di esse
+    const systemKeys: string[] = [
+      ...Object.values(STORAGE_KEYS),
+      // Modifiche offline non ancora inviate: sono dati dell'utente, mai da rimuovere
+      CACHE_KEYS.OFFLINE_CHANGES,
     ];
-    return systemKeys.some((sysKey) => key.includes(sysKey));
+    const systemPrefixes = ["auth.", "config.", "ui.", "@mytaskly", "@MyTaskly"];
+    return (
+      systemKeys.includes(key) ||
+      systemPrefixes.some((prefix) => key.startsWith(prefix))
+    );
   }
 
   // Controlla se una chiave è essenziale (deve essere preservata)

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { StyleSheet, View, Text, Animated, ActivityIndicator, TouchableOpacity } from 'react-native';
 import { CreationWidgetCardProps } from '../types';
+import { getCreationOutputType, parseToolArgs } from '../utils/creationWidgetUtils';
 import { Ionicons } from '@expo/vector-icons';
 
 /**
@@ -82,16 +83,11 @@ const CreationWidgetCard: React.FC<CreationWidgetCardProps> = ({ widget, onPress
     let icon: keyof typeof Ionicons.glyphMap = 'checkmark-circle';
 
     // Parse toolArgs per ottenere i dati originali della richiesta
-    let toolArgsData: any = {};
-    if (widget.toolArgs) {
-      try {
-        toolArgsData = JSON.parse(widget.toolArgs);
-      } catch (e) {
-        console.error('[CreationWidgetCard] Error parsing toolArgs:', e);
-      }
-    }
+    const toolArgsData = parseToolArgs(widget.toolArgs);
+    // Tipo dall'output o, se assente (es. add_task), dal nome del tool
+    const outputType = getCreationOutputType(widget);
 
-    if (output.type === 'task_created') {
+    if (outputType === 'task_created') {
       // Usa il titolo dai toolArgs (dati originali della richiesta)
       title = toolArgsData.title || 'Task creato';
 
@@ -109,12 +105,12 @@ const CreationWidgetCard: React.FC<CreationWidgetCardProps> = ({ widget, onPress
         subtitle = 'Nessuna scadenza';
       }
       icon = 'checkmark-circle';
-    } else if (output.type === 'category_created') {
+    } else if (outputType === 'category_created') {
       // Per categoria, usa il nome dai toolArgs o dall'output
       title = output.category?.name || toolArgsData.name || 'Categoria creata';
       subtitle = 'Categoria creata';
       icon = 'folder';
-    } else if (output.type === 'note_created') {
+    } else if (outputType === 'note_created') {
       // Per nota, usa il titolo dai toolArgs o dall'output
       title = output.note?.title || toolArgsData.title || 'Nota creata';
       subtitle = 'Nota creata';
@@ -129,7 +125,7 @@ const CreationWidgetCard: React.FC<CreationWidgetCardProps> = ({ widget, onPress
     }
 
     // Per tipi sconosciuti non mostrare la freccia né il TouchableOpacity
-    const isKnownType = output.type && ['task_created', 'category_created', 'note_created'].includes(output.type);
+    const isKnownType = !!outputType && ['task_created', 'category_created', 'note_created'].includes(outputType);
 
     if (!isKnownType) {
       return (

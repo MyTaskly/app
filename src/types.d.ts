@@ -42,6 +42,8 @@ export type RootStackParamList = {
   RecurringTasks: undefined;
   Statistics: undefined;
   Updates: undefined;
+  BugReport: undefined;
+  SubscriptionPlans: undefined;
   NotFound: undefined;
 };
 

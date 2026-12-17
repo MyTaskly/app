@@ -12,8 +12,7 @@ import CategoryList from "../../components/Category/CategoryList";
 import AddCategoryButton from "../../components/Category/AddCategoryButton";
 import GlobalTaskSearch from "../../components/Task/GlobalTaskSearch";
 import { useTranslation } from "react-i18next";
-import { TaskCacheService } from "../../services/TaskCacheService";
-import SyncManager from "../../services/SyncManager";
+import { syncAllData } from "../../services/taskService";
 import {
   ContentContainer,
   ScreenContainer,
@@ -41,8 +40,10 @@ export default function Categories() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await TaskCacheService.getInstance().clearCache();
-      await SyncManager.getInstance().startSync();
+      // Sincronizza senza svuotare la cache: prima clearCache() cancellava anche la coda
+      // delle modifiche offline non ancora inviate (perse per sempre) e, se il server non
+      // era raggiungibile o il sync era in throttling, lasciava la lista vuota
+      await syncAllData();
       if (categoryListRef.current) {
         categoryListRef.current.hardReload();
       }

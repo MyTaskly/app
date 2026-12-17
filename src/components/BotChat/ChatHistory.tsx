@@ -30,7 +30,10 @@ const transformChatData = (
   id: apiChat.chat_id,
   title: apiChat.title,
   preview: apiChat.last_message_preview,
-  timestamp: new Date(apiChat.updated_at),
+  // Il server salva in UTC: se il timestamp arriva senza fuso orario, trattalo come UTC
+  timestamp: new Date(
+    /([zZ]|[+-]\d{2}:?\d{2})$/.test(apiChat.updated_at) ? apiChat.updated_at : `${apiChat.updated_at}Z`
+  ),
   messageCount: apiChat.message_count,
   isPinned: apiChat.is_pinned,
 });

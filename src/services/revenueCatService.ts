@@ -1,10 +1,13 @@
 import Purchases from 'react-native-purchases';
+import type {
+  PurchasesOfferings,
+  PurchasesPackage,
+  CustomerInfo,
+} from 'react-native-purchases';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 
-type Offerings = Purchases.Offerings;
-type PurchasesPackage = Purchases.Package;
-type CustomerInfo = Purchases.CustomerInfo;
+type Offerings = PurchasesOfferings;
 
 class RevenueCatService {
   private static instance: RevenueCatService | null = null;
@@ -62,8 +65,9 @@ class RevenueCatService {
   }
 
   async restorePurchases(): Promise<CustomerInfo> {
-    const { customerInfo } = await Purchases.restorePurchases();
-    return customerInfo;
+    // restorePurchases() restituisce direttamente CustomerInfo (non { customerInfo }):
+    // la destrutturazione restituiva sempre undefined
+    return Purchases.restorePurchases();
   }
 }
 

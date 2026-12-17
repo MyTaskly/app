@@ -190,7 +190,7 @@ export default function GoogleCalendar() {
         </TouchableOpacity>
         {isLoading && (
           <Text style={styles.connectingHint}>
-            Apertura browser per l'autorizzazione…
+            Apertura browser per l&apos;autorizzazione…
           </Text>
         )}
       </View>

@@ -167,7 +167,9 @@ export default function SubscriptionPlans() {
   const periodLabel = billingPeriod === 'annual'
     ? t('subscriptionPlans.perYear', '/year')
     : t('subscriptionPlans.perMonth', '/month');
-  const trialInfo: string | null = (!isFreeSelected && pkg?.product.introductoryPrice)
+  // Il campo dell'SDK è "introPrice" ("introductoryPrice" non esiste: l'etichetta non
+  // veniva mai mostrata). Prova gratuita = prezzo introduttivo pari a 0.
+  const trialInfo: string | null = (!isFreeSelected && pkg?.product.introPrice?.price === 0)
     ? t('subscriptionPlans.freeTrial', 'Free trial')
     : null;
 
