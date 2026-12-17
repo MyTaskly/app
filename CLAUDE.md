@@ -132,7 +132,7 @@ src/
 | `botservice.ts` | AI chat & voice | `sendMessageToBot()`, `VoiceBotWebSocket` |
 | `authService.ts` | Authentication | `getValidToken()`, `updateAuthData()`, `checkAndRefreshAuth()` |
 | `googleSignInService.ts` | Google auth | `signInWithGoogle()`, `signOutFromGoogle()` |
-| `googleCalendarService.ts` | Calendar sync | `syncCalendar()`, `getCalendarEvents()` |
+| `googleCalendarService.ts` | Calendar sync | `syncCalendarToTasks()`, `syncTasksToCalendar()`, `getCalendarEvents()` |
 | `notificationService.ts` | Push notifications | `scheduleTaskReminder()`, `cancelReminder()` |
 
 ## Important Development Patterns

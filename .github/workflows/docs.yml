@@ -2,36 +2,65 @@ name: Deploy Documentation
 
 on:
   push:
-    branches: [main]
+    # Il branch principale del repository è master: con "main" il workflow
+    # non partiva mai
+    branches: [master]
+    paths:
+      - 'src/**'
+      - 'typedoc.json'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/docs.yml'
   workflow_dispatch:
 
 jobs:
   deploy-docs:
     runs-on: ubuntu-latest
-    
+
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
-      
+      uses: actions/checkout@v7
+
     - name: Setup Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
-        node-version: '18'
+        node-version: '24'
         cache: 'npm'
-        
+
     - name: Install dependencies
       run: npm ci
-      
+
     - name: Generate API docs with TypeDoc
       run: npm run docs:generate
-      
+
+    - name: Upload API docs
+      uses: actions/upload-artifact@v7
+      with:
+        name: api-docs
+        path: docs/docs/api
+
+    # Il sito Docusaurus sta in docs/, che è in .gitignore: build e deploy
+    # partono solo quando il sito è nel repository
+    - name: Check for the Docusaurus site
+      id: site
+      run: |
+        if [ -f docs/package.json ]; then
+          echo "present=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "present=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::docs/package.json non è nel repository (docs/ è in .gitignore): build e deploy del sito saltati, documentazione API disponibile come artifact"
+        fi
+
     - name: Install Docusaurus dependencies
+      if: steps.site.outputs.present == 'true'
       run: cd docs && npm ci
-      
+
     - name: Build Docusaurus site
+      if: steps.site.outputs.present == 'true'
       run: cd docs && npm run build
-      
+
     - name: Deploy to Vercel
+      if: steps.site.outputs.present == 'true'
       uses: amondnet/vercel-action@v25
       with:
         vercel-token: ${{ secrets.VERCEL_TOKEN }}
