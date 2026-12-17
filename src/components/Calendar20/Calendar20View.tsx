@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { View, StyleSheet } from 'react-native';
+import { View, StyleSheet, Alert } from 'react-native';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { Task, getAllTasks, getCategories, completeTask, disCompleteTask } from '../../services/taskService';
+import { recurrenceToTaskFields } from '../../services/recurringTaskService';
 import { TaskCacheService } from '../../services/TaskCacheService';
 import AppInitializer from '../../services/AppInitializer';
 import eventEmitter, { EVENTS } from '../../utils/eventEmitter';
@@ -307,7 +308,7 @@ const Calendar20View: React.FC<Calendar20ViewProps> = ({ onClose }) => {
       title: title.trim(),
       description: description || '',
       start_time: taskDate.toISOString(),
-      end_time: new Date(dueDate).toISOString(),
+      end_time: dueDate ? new Date(dueDate).toISOString() : undefined,
       priority: priorityString,
       status: 'In sospeso',
       category_name: category,
@@ -316,10 +317,21 @@ const Calendar20View: React.FC<Calendar20ViewProps> = ({ onClose }) => {
     if (durationMinutes !== undefined && durationMinutes !== null) {
       newTask.duration_minutes = durationMinutes;
     }
+    // La ricorrenza scelta nel form prima veniva ignorata (nasceva un task singolo)
+    if (recurrence) {
+      Object.assign(newTask, recurrenceToTaskFields(recurrence));
+    }
     try {
-      await addTask(newTask);
+      const result: any = await addTask(newTask);
+      if (result?.is_recurring) {
+        // Il calendario non mostra ancora i task ricorrenti: si dice dove trovarlo
+        Alert.alert(t('recurring.messages.created'), t('recurring.messages.createdHint'));
+      }
     } catch (error) {
       console.error('[CALENDAR20] Error adding task:', error);
+      if (recurrence) {
+        Alert.alert(t('recurring.messages.error'));
+      }
     }
     setAddTaskVisible(false);
     setSelectedDateForTask(null);

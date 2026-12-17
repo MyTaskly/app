@@ -65,6 +65,61 @@ export interface UpdateRecurringTaskPayload {
   extra_config?: Record<string, unknown> | null;
 }
 
+// ── Creazione dal form ─────────────────────────────────────────────────────
+
+/** Ricorrenza come la produce il form di creazione (RecurrenceConfig). */
+export interface RecurrenceInput {
+  pattern?: RecurrencePattern | string;
+  interval?: number;
+  days_of_week?: number[];
+  day_of_month?: number;
+  end_type?: EndType | string;
+  end_date?: string | null;
+  end_count?: number | null;
+}
+
+/**
+ * Payload di POST /tasks/recurring/ dai campi del form di creazione: la prima
+ * occorrenza è la scadenza scelta, o adesso se manca.
+ */
+export function buildRecurringTaskPayload(input: {
+  title: string;
+  description?: string | null;
+  dueDate?: string | null;
+  priority?: Priority | string;
+  categoryId?: number | null;
+  recurrence: RecurrenceInput;
+}): CreateRecurringTaskPayload {
+  const { recurrence } = input;
+  return {
+    title: input.title,
+    description: input.description || null,
+    start_time: input.dueDate ? new Date(input.dueDate).toISOString() : new Date().toISOString(),
+    priority: (input.priority || 'Media') as Priority,
+    category_id: input.categoryId ?? null,
+    recurrence_pattern: recurrence.pattern as RecurrencePattern,
+    interval: recurrence.interval || 1,
+    days_of_week: recurrence.days_of_week,
+    end_type: (recurrence.end_type || 'never') as EndType,
+    end_date: recurrence.end_date || null,
+    end_count: recurrence.end_count || null,
+  };
+}
+
+/** Campi recurrence_* di un Task (taskService.addTask) da una RecurrenceInput. */
+export function recurrenceToTaskFields(recurrence: RecurrenceInput) {
+  return {
+    is_recurring: true,
+    recurrence_pattern: recurrence.pattern,
+    recurrence_interval: recurrence.interval || 1,
+    recurrence_days_of_week: recurrence.days_of_week,
+    recurrence_day_of_month: recurrence.day_of_month,
+    recurrence_end_type: recurrence.end_type || 'never',
+    recurrence_end_date: recurrence.end_date || undefined,
+    recurrence_end_count: recurrence.end_count || undefined,
+  };
+}
+
 // ── Service ────────────────────────────────────────────────────────────────
 
 class RecurringTaskService {

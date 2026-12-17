@@ -2,7 +2,8 @@ import { TaskCacheService, OfflineChange } from './TaskCacheService';
 import StorageManager from './StorageManager';
 import NetworkService, { NetworkState } from './NetworkService';
 import axios from './axiosInstance';
-import { emitTasksSynced, emitTaskAdded } from '../utils/eventEmitter';
+import { emitTasksSynced, emitTaskAdded, emitTaskDeleted, emitRecurringTasksChanged } from '../utils/eventEmitter';
+import { recurringTaskService, buildRecurringTaskPayload } from './recurringTaskService';
 import {
   trackOfflineOperation,
   trackOfflineSyncCompleted,
@@ -280,6 +281,9 @@ class SyncManager {
     switch (change.type) {
       case 'CREATE': {
         const { tempId, id: _id, task_id: _taskId, ...payload } = change.data;
+        if (payload.is_recurring) {
+          return this.replayRecurringCreate(payload, tempId);
+        }
         const response = await axios.post('/tasks', payload);
         const serverId = response.data?.task_id;
         if (tempId && serverId) {
@@ -321,6 +325,62 @@ class SyncManager {
         console.warn(`[SYNC] Tipo di modifica non supportato, scartata: ${change.type}`);
         return 'drop';
     }
+  }
+
+  // Creazione ricorrente messa in coda da una versione precedente dell'app (con
+  // is_recurring e la ricorrenza annidata, inviata a POST /tasks che la
+  // trasformava in un task singolo): va all'API dei task ricorrenti, e il task
+  // temporaneo esce dalla cache perché i ricorrenti non ci stanno.
+  private async replayRecurringCreate(data: any, tempId?: string): Promise<ReplayOutcome> {
+    const recurrence = data.recurrence || {};
+    const pattern = recurrence.pattern ?? data.recurrence_pattern;
+    const daysOfWeek = recurrence.days_of_week ?? data.recurrence_days_of_week;
+    // Una ricorrenza non valida verrebbe rifiutata a ogni tentativo (e un errore
+    // senza risposta del server bloccherebbe la coda): si scarta subito
+    const valid = !!pattern && (pattern !== 'weekly' || (Array.isArray(daysOfWeek) && daysOfWeek.length > 0));
+
+    if (valid) {
+      const payload = buildRecurringTaskPayload({
+        title: data.title,
+        description: data.description,
+        dueDate: data.end_time,
+        priority: data.priority,
+        categoryId: await this.findCategoryId(data.category_id, data.category_name),
+        recurrence: {
+          pattern,
+          interval: recurrence.interval ?? data.recurrence_interval,
+          days_of_week: daysOfWeek,
+          end_type: recurrence.end_type ?? data.recurrence_end_type,
+          end_date: recurrence.end_date ?? data.recurrence_end_date,
+          end_count: recurrence.end_count ?? data.recurrence_end_count,
+        },
+      });
+      await recurringTaskService.createRecurringTask(payload);
+      emitRecurringTasksChanged();
+    } else {
+      console.warn('[SYNC] Task ricorrente offline con ricorrenza non valida, scartato:', data.title);
+    }
+
+    if (tempId) {
+      await this.cacheService!.removeTaskFromCache(tempId);
+      emitTaskDeleted(tempId);
+    }
+    return valid ? 'done' : 'drop';
+  }
+
+  // ID numerico della categoria: category_id se valido, altrimenti per nome dalla cache
+  private async findCategoryId(categoryId: unknown, categoryName?: string): Promise<number | null> {
+    const direct = Number(categoryId);
+    if (Number.isFinite(direct) && direct > 0) {
+      return direct;
+    }
+    if (!categoryName) {
+      return null;
+    }
+    const categories = await this.cacheService!.getCachedCategories();
+    const match = categories.find(category => category.name === categoryName);
+    const id = Number(match?.category_id ?? match?.id);
+    return Number.isFinite(id) && id > 0 ? id : null;
   }
 
   // Sostituisce in cache (e nella UI) il task temporaneo con quello creato sul server

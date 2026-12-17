@@ -1116,6 +1116,7 @@
     },
     "messages": {
       "created": "Task ricorrente creato con successo",
+      "createdHint": "Lo trovi nella sua categoria e tra i task ricorrenti: il calendario non mostra ancora le ricorrenze.",
       "error": "Errore nella creazione del task ricorrente"
     },
     "badge": {

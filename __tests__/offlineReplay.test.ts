@@ -92,6 +92,56 @@ describe('SyncManager offline replay', () => {
     expect(tasks.find(t => t.id === 101)?.title).toBe('A');
   });
 
+  it('replays a queued recurring CREATE through the recurring API', async () => {
+    const cache = {
+      tasks: [
+        { id: 'temp_r', task_id: 'temp_r', title: 'Palestra', status: 'In sospeso', category_id: 1, category_name: 'Generale' },
+      ],
+      categories: [{ category_id: 1, name: 'Generale' }],
+      lastSync: Date.now(),
+      version: 1,
+    };
+    await AsyncStorage.setItem(CACHE_KEYS.TASKS_CACHE, JSON.stringify(cache));
+    // Formato delle versioni precedenti dell'app: ricorrenza annidata, per POST /tasks
+    const changes = [
+      {
+        id: 'r1', type: 'CREATE', entityType: 'TASK', timestamp: 1,
+        data: {
+          title: 'Palestra', description: '', status: 'In sospeso', priority: 'Alta',
+          end_time: '2030-03-04T18:00:00.000Z', category_name: 'Generale', tempId: 'temp_r',
+          is_recurring: true,
+          recurrence: { pattern: 'weekly', interval: 1, end_type: 'never', days_of_week: [1, 3] },
+        },
+      },
+      {
+        id: 'r2', type: 'CREATE', entityType: 'TASK', timestamp: 2,
+        data: { title: 'Senza giorni', is_recurring: true, recurrence: { pattern: 'weekly', interval: 1 } },
+      },
+    ];
+    await AsyncStorage.setItem(CACHE_KEYS.OFFLINE_CHANGES, JSON.stringify(changes));
+    mockedAxios.post.mockResolvedValue({ data: { id: 5, title: 'Palestra' } });
+
+    await SyncManager.getInstance().flushOfflineChanges();
+
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    expect(mockedAxios.post).toHaveBeenCalledWith('/tasks/recurring/', {
+      title: 'Palestra',
+      description: null,
+      start_time: '2030-03-04T18:00:00.000Z',
+      priority: 'Alta',
+      category_id: 1,
+      recurrence_pattern: 'weekly',
+      interval: 1,
+      days_of_week: [1, 3],
+      end_type: 'never',
+      end_date: null,
+      end_count: null,
+    });
+    // Coda vuota (la seconda, non valida, è scartata) e niente task temporaneo
+    expect(await TaskCacheService.getInstance().getOfflineChanges()).toEqual([]);
+    expect(await TaskCacheService.getInstance().getCachedTasks()).toEqual([]);
+  });
+
   it('keeps temp tasks with a pending CREATE when saving a server snapshot', async () => {
     const cacheService = TaskCacheService.getInstance();
     await cacheService.saveTasks([{ id: 'temp_9', task_id: 'temp_9', title: 'Offline', status: 'In sospeso', category_id: 1 } as any], []);

@@ -14,6 +14,7 @@ import Task from '../Task/Task';
 import AddTask from '../Task/AddTask';
 import QuickVoiceAdd from '../BotChat/QuickVoiceAdd';
 import { addTaskToList } from '../TaskList/types';
+import { recurrenceToTaskFields, RecurrenceInput } from '../../services/recurringTaskService';
 import { LoadingState, EmptyState, StatusChip, AppText } from '../UI/foundation';
 
 const MONTH_KEYS = [
@@ -423,7 +424,9 @@ const CalendarView: React.FC = () => {
     description: string,
     dueDate: string,
     priority: number,
-    categoryNameParam?: string
+    categoryNameParam?: string,
+    recurrence?: RecurrenceInput,
+    durationMinutes?: number | null
   ) => {
     const priorityString = priority === 1 ? "Bassa" : priority === 2 ? "Media" : "Alta";
     const category = categoryNameParam || t('calendar.defaultCategory');
@@ -432,11 +435,27 @@ const CalendarView: React.FC = () => {
       title: title.trim(),
       description: description || "",
       start_time: dayjs(selectedDate).toISOString(),
-      end_time: new Date(dueDate).toISOString(),
+      end_time: dueDate ? new Date(dueDate).toISOString() : undefined,
       priority: priorityString,
       status: "In sospeso",
       category_name: category,
+      ...(durationMinutes !== undefined && durationMinutes !== null ? { duration_minutes: durationMinutes } : {}),
     };
+
+    if (recurrence) {
+      // Task ricorrente: API dedicata e niente lista del giorno (prima la
+      // ricorrenza veniva ignorata e nasceva un task singolo)
+      try {
+        await addTask({ ...newTask, ...recurrenceToTaskFields(recurrence) });
+        Alert.alert(t('recurring.messages.created'), t('recurring.messages.createdHint'));
+      } catch (error) {
+        console.error("Errore creazione task ricorrente nel calendario:", error);
+        Alert.alert(t('recurring.messages.error'));
+      }
+      setShowAddTask(false);
+      return;
+    }
+
     try {
       const response = await addTask({ ...newTask, category_name: category });
       if (response && response.status_code && response.task_id && !response.title) {

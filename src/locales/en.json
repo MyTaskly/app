@@ -1115,6 +1115,7 @@
     },
     "messages": {
       "created": "Recurring task created successfully",
+      "createdHint": "You'll find it in its category and among recurring tasks: the calendar does not show recurrences yet.",
       "error": "Error creating recurring task"
     },
     "badge": {

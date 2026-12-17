@@ -57,6 +57,8 @@ export const EVENTS = {
   TASK_DELETED: "TASK_DELETED",
   TASKS_SYNCED: "TASKS_SYNCED",
   SCREEN_CHANGE: "SCREEN_CHANGE",
+  // Task ricorrenti creati o modificati fuori dalla lista che li mostra
+  RECURRING_TASKS_CHANGED: "RECURRING_TASKS_CHANGED",
 };
 
 // Funzioni helper per emettere eventi
@@ -86,6 +88,10 @@ export const emitTaskDeleted = (taskId) => {
 
 export const emitTasksSynced = (tasks, categories) => {
   globalEventEmitter.emit(EVENTS.TASKS_SYNCED, { tasks, categories });
+};
+
+export const emitRecurringTasksChanged = () => {
+  globalEventEmitter.emit(EVENTS.RECURRING_TASKS_CHANGED);
 };
 
 export const emitScreenChange = (screenName, params) => {

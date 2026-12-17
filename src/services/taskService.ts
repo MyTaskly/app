@@ -3,7 +3,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { STORAGE_KEYS } from "../constants/authConstants";
 import TaskCacheService from './TaskCacheService';
 import SyncManager from './SyncManager';
-import { emitTaskAdded, emitTaskUpdated, emitTaskDeleted, emitTasksSynced } from '../utils/eventEmitter';
+import { emitTaskAdded, emitTaskUpdated, emitTaskDeleted, emitTasksSynced, emitRecurringTasksChanged } from '../utils/eventEmitter';
+import { recurringTaskService, buildRecurringTaskPayload } from './recurringTaskService';
 
 // MyTaskly API Changes — 2026-04-16
 // POST /categories
@@ -808,8 +809,62 @@ export async function deleteTask(taskId: string | number) {
   }
 }
 
+const priorityToString = (priority: unknown) =>
+  typeof priority === 'number'
+    ? priority === 1 ? 'Bassa' : priority === 2 ? 'Media' : 'Alta'
+    : (priority as string | undefined);
+
+// ID numerico della categoria del task: category_id se c'è, altrimenti cercato
+// per nome tra le categorie (cache, poi server)
+async function resolveCategoryId(task: Task): Promise<number | null> {
+  const direct = Number(task.category_id);
+  if (task.category_id !== undefined && task.category_id !== null && Number.isFinite(direct) && direct > 0) {
+    return direct;
+  }
+  if (!task.category_name) {
+    return null;
+  }
+  const categories: any[] = (await getCategories()) || [];
+  const wanted = task.category_name.trim().toLowerCase();
+  const match =
+    categories.find(category => category.name === task.category_name) ??
+    categories.find(category => String(category.name).trim().toLowerCase() === wanted);
+  const id = Number(match?.category_id ?? match?.id);
+  return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+// I task ricorrenti hanno API e tabella proprie (/tasks/recurring/): inviati a
+// POST /tasks diventavano task singoli. Non passano dalla cache dei task né
+// dalla coda offline: senza rete la creazione fallisce e l'errore arriva al
+// chiamante. Il valore restituito non ha id/task_id (l'id è di un'altra
+// tabella): c'è recurring_task_id.
+async function addRecurringTask(task: Task) {
+  const payload = buildRecurringTaskPayload({
+    title: task.title,
+    description: task.description,
+    dueDate: task.end_time,
+    priority: priorityToString(task.priority),
+    categoryId: await resolveCategoryId(task),
+    recurrence: {
+      pattern: task.recurrence_pattern,
+      interval: task.recurrence_interval,
+      days_of_week: task.recurrence_days_of_week,
+      end_type: task.recurrence_end_type,
+      end_date: task.recurrence_end_date,
+      end_count: task.recurrence_end_count,
+    },
+  });
+  const created = await recurringTaskService.createRecurringTask(payload);
+  emitRecurringTasksChanged();
+  const { id: recurringTaskId, ...recurringTask } = created;
+  return { ...recurringTask, recurring_task_id: recurringTaskId, is_recurring: true };
+}
+
 // Funzione per aggiungere un nuovo impegno (con cache e offline)
 export async function addTask(task: Task) {
+  if (task.is_recurring) {
+    return addRecurringTask(task);
+  }
   try {
     const username = await AsyncStorage.getItem(STORAGE_KEYS.USER_NAME);
 
@@ -845,43 +900,9 @@ export async function addTask(task: Task) {
       data.category_name = task.category_name;
     }
 
-    // Add recurring task data if this is a recurring task
-    if (task.is_recurring) {
-      data.is_recurring = true;
-      data.recurrence = {
-        pattern: task.recurrence_pattern,
-        interval: task.recurrence_interval || 1,
-        end_type: task.recurrence_end_type || "never",
-      };
-
-      // Add pattern-specific fields
-      if (task.recurrence_pattern === "weekly" && task.recurrence_days_of_week) {
-        data.recurrence.days_of_week = task.recurrence_days_of_week;
-      }
-      if (task.recurrence_pattern === "monthly" && task.recurrence_day_of_month) {
-        data.recurrence.day_of_month = task.recurrence_day_of_month;
-      }
-
-      // Add end-type-specific fields
-      if (task.recurrence_end_type === "on_date" && task.recurrence_end_date) {
-        data.recurrence.end_date = task.recurrence_end_date;
-      }
-      if (task.recurrence_end_type === "after_count" && task.recurrence_end_count) {
-        data.recurrence.end_count = task.recurrence_end_count;
-      }
-    }
-    
     // Genera un ID temporaneo per il task locale
     const tempId = `temp_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-    // Per task ricorrenti, espandi i campi ricorrenza al livello top-level (da data.recurrence nested)
-    const tempRecurringFields = data.is_recurring && data.recurrence ? {
-      recurrence_pattern: data.recurrence.pattern,
-      recurrence_interval: data.recurrence.interval ?? 1,
-      recurrence_end_type: data.recurrence.end_type || 'never',
-      recurrence_days_of_week: data.recurrence.days_of_week,
-      recurrence_day_of_month: data.recurrence.day_of_month,
-    } : {};
-    const tempTask = { ...data, ...tempRecurringFields, id: tempId, task_id: tempId };
+    const tempTask = { ...data, id: tempId, task_id: tempId };
     
     // Aggiungi immediatamente alla cache locale per UI reattiva
     await getServices().cacheService.updateTaskInCache(tempTask);
@@ -904,23 +925,9 @@ export async function addTask(task: Task) {
       
       // Aggiorna la cache con l'ID reale del server SENZA rimuovere il task temporaneo
       if (response.data && response.data.task_id) {
-        // Se il task era ricorrente, garantiamo che i campi ricorrenza siano preservati
-        // anche se il server non li restituisce nella response (o li restituisce null)
-        const recurringOverrides = data.is_recurring ? {
-          is_recurring: true,
-          recurrence_pattern: response.data.recurrence_pattern || data.recurrence?.pattern,
-          recurrence_interval: response.data.recurrence_interval ?? data.recurrence?.interval ?? 1,
-          recurrence_end_type: response.data.recurrence_end_type || data.recurrence?.end_type || 'never',
-          recurrence_days_of_week: response.data.recurrence_days_of_week || data.recurrence?.days_of_week,
-          recurrence_day_of_month: response.data.recurrence_day_of_month || data.recurrence?.day_of_month,
-          recurrence_end_date: response.data.recurrence_end_date || data.recurrence?.end_date,
-          recurrence_end_count: response.data.recurrence_end_count || data.recurrence?.end_count,
-        } : {};
-
         const serverTask = {
           ...data, // Usa i dati originali puliti
           ...response.data, // Sovrascrivi con i dati del server
-          ...recurringOverrides, // Ripristina i campi ricorrenza se il server non li restituisce
           id: response.data.task_id, // Usa l'ID del server
           task_id: response.data.task_id, // Assicurati che anche task_id sia impostato
           tempId: tempId // Mantieni il riferimento al temp ID per la cache
