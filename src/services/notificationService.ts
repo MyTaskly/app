@@ -9,8 +9,8 @@ import eventEmitter from '../utils/eventEmitter';
 import { STORAGE_KEYS } from '../constants/authConstants';
 import i18n from './i18n';
 
-// Controllo se siamo in Expo Go o Development Build
-const isExpoGo = Constants.appOwnership === 'expo';
+// Push registration isn't used on our development simulators, in Expo Go, or on web.
+const canRegisterPush = Device.isDevice && Platform.OS !== 'web' && Constants.appOwnership !== 'expo';
 
 // Chiave per salvare il token pendente in AsyncStorage
 const PENDING_TOKEN_KEY = '@MyTaskly:pendingNotificationToken';
@@ -77,19 +77,7 @@ export async function checkBatteryOptimization(): Promise<void> {
  * Funzione per ottenere i permessi e il token push
  */
 export async function registerForPushNotificationsAsync(): Promise<string | undefined> {
-  let token;
-
-  console.log('🔍 Inizio registrazione notifiche push...');
-  console.log('📱 Device.isDevice:', Device.isDevice);
-  console.log('📱 Constants.appOwnership:', Constants.appOwnership);
-  console.log('📱 Constants.executionEnvironment:', Constants.executionEnvironment);
-
-  // ⚠️ Controllo compatibilità con Expo Go
-  if (isExpoGo) {
-    console.log('ℹ️ Modalità Expo Go: le notifiche push remote non sono supportate');
-    // Non mostriamo più l'Alert automatico per non disturbare l'utente
-    return;
-  }
+  if (!canRegisterPush) return;
 
   // 📱 Configura il canale Android (obbligatorio)
   if (Platform.OS === 'android') {
@@ -110,76 +98,24 @@ export async function registerForPushNotificationsAsync(): Promise<string | unde
     console.log('✅ Canale Android configurato con priorità massima');
   }
 
-  // 📋 Controlla se è un dispositivo fisico
-  if (Device.isDevice) {
-    console.log('📋 Dispositivo fisico rilevato');
-    
-    // Verifica permessi esistenti
-    console.log('📋 Controllo permessi esistenti...');
-    const { status: existingStatus } = await Notifications.getPermissionsAsync();
-    console.log('📋 Status permessi esistenti:', existingStatus);
-    let finalStatus = existingStatus;
-    
-    // Richiedi permessi se non li hai
-    if (existingStatus !== 'granted') {
-      console.log('📋 Richiesta permessi...');
-      const { status } = await Notifications.requestPermissionsAsync();
-      finalStatus = status;
-      console.log('📋 Nuovo status permessi:', finalStatus);
-    }
-    
-    // Se non hai i permessi, avvisa l'utente
-    if (finalStatus !== 'granted') {
-      console.log('❌ Permessi notifiche non concessi');
-      Alert.alert(
-        'Permessi Notifiche', 
-        'Le notifiche sono necessarie per ricevere aggiornamenti sui tuoi task!'
-      );
-      return;
-    }
-    
-    console.log('✅ Permessi notifiche concessi');
-
-    // 🎯 OTTIENI IL TOKEN EXPO
-    const projectId = Constants?.expoConfig?.extra?.eas?.projectId 
-                   ?? Constants?.easConfig?.projectId;
-    
-    console.log('🎯 Project ID trovato:', projectId);
-    
-    if (!projectId) {
-      console.log('❌ Project ID non trovato');
-      Alert.alert('Errore', 'Project ID non trovato');
-      return;
-    }
-
-    try {
-      console.log('🎯 Richiesta token Expo Push...');
-      // Questo è il token che devi inviare al backend!
-      const tokenResult = await Notifications.getExpoPushTokenAsync({ projectId });
-      token = tokenResult.data;
-      console.log('🎉 Token Expo ottenuto:', token);
-    } catch (e) {
-      console.error('❌ Errore nell\'ottenere il token:', e);
-      console.error('❌ Stack trace:', e instanceof Error ? e.stack : 'No stack trace');
-      if (isExpoGo) {
-        Alert.alert(
-          'Errore Token Push',
-          'Impossibile ottenere il token push in Expo Go.\nUsa un development build per le notifiche push.'
-        );
-      } else {
-        Alert.alert(
-          'Errore Token Push',
-          `Impossibile ottenere il token push.\nErrore: ${e instanceof Error ? e.message : e}`
-        );
-      }
-    }
-  } else {
-    console.log('❌ Non è un dispositivo fisico');
-    Alert.alert('Errore', 'Le notifiche funzionano solo su dispositivi fisici');
+  const existing = await Notifications.getPermissionsAsync();
+  const permission = existing.granted ? existing : await Notifications.requestPermissionsAsync();
+  if (!permission.granted) {
+    Alert.alert('Permessi Notifiche', 'Le notifiche sono necessarie per ricevere aggiornamenti sui tuoi task!');
+    return;
   }
 
-  console.log('🔍 Fine registrazione notifiche push, token:', token ? 'OTTENUTO' : 'NON OTTENUTO');
-  return token;
+  const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
+  if (!projectId) {
+    Alert.alert('Errore', 'Project ID non trovato');
+    return;
+  }
+  try {
+    return (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  } catch (error) {
+    console.warn('Expo push registration failed:', error instanceof Error ? error.name : 'unknown error');
+    Alert.alert('Errore Token Push', 'Impossibile ottenere il token push.');
+  }
 }
 
 /**
@@ -331,14 +267,9 @@ export async function getAllScheduledNotifications(): Promise<Notifications.Noti
  * Funzione per inviare una notifica di test
  */
 export async function sendTestNotification(): Promise<boolean> {
-  // Se siamo in Expo Go, mostra un modal invece di inviare notifica push
-  if (isExpoGo) {
-    console.log('📱 Simulazione notifica push (Expo Go mode)');
-    
-    return true;
-  }
+  if (!canRegisterPush) return false;
 
-  // Altrimenti invia una notifica push tramite backend
+  // Invia una notifica push tramite il backend
   try {
     const response = await axiosInstance.post('/notifications/test-notification', {
       title: 'Task in scadenza',
@@ -380,8 +311,8 @@ export function useNotifications() {
         
         if (authResult.isAuthenticated) {
           setIsAuthenticated(true);
-          console.log('✅ Utente già autenticato all\'avvio');
-          
+          if (!canRegisterPush) return;
+
           // Se già autenticato, registra normalmente (permessi già concessi in precedenza)
           const permissionAsked = await AsyncStorage.getItem(STORAGE_KEYS.NOTIFICATION_PERMISSION_ASKED);
           if (permissionAsked === 'true') {
@@ -403,9 +334,9 @@ export function useNotifications() {
 
     // 👂 ASCOLTA EVENTI DI LOGIN per mostrare il prompt notifiche al primo login
     const handleLoginSuccess = async () => {
-      console.log('🔐 Login riuscito, verifica permessi notifiche...');
       setIsAuthenticated(true);
-      
+      if (!canRegisterPush) return;
+
       // Controlla se il prompt notifiche è già stato mostrato
       const permissionAsked = await AsyncStorage.getItem(STORAGE_KEYS.NOTIFICATION_PERMISSION_ASKED);
       
