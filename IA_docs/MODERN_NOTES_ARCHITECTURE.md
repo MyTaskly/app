@@ -37,7 +37,9 @@ components/Notes/
 ### Hook Personalizzati
 
 #### `useNotes(options)`
-Gestisce tutto lo stato delle note con operazioni ottimistiche:
+Gestisce tutto lo stato delle note con operazioni ottimistiche. La logica sta in
+`NotesStore` (`src/hooks/notesStore.ts`), una classe senza React; il hook la collega al
+componente con `useSyncExternalStore` e ricarica le note al focus della schermata:
 
 ```typescript
 const [state, actions] = useNotes({
@@ -144,7 +146,7 @@ function MyComponent() {
 ## 🔧 Configurazione
 
 ### Colori Note
-Personalizza i colori disponibili in `useNotes.ts`:
+Personalizza i colori disponibili in `notesStore.ts`:
 ```typescript
 const COLORS = [
   '#FFCDD2', // Rosa chiaro
@@ -188,16 +190,13 @@ withSpring(value, {
 ## 🧪 Testing
 
 ### Unit Tests
+Si testa `NotesStore` direttamente, senza renderer né DOM (vedi `__tests__/notesStore.test.ts`):
 ```typescript
-// Test hook
-const { result } = renderHook(() => useNotes());
+const store = new NotesStore();
 
-// Test actions
-await act(async () => {
-  await result.current[1].addNote('Test note');
-});
+await store.addNote('Test note');
 
-expect(result.current[0].notes).toHaveLength(1);
+expect(store.getState().notes).toHaveLength(1);
 ```
 
 ### Integration Tests

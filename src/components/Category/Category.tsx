@@ -9,6 +9,7 @@ import AddTask from "../Task/AddTask";
 import ShareCategoryDialog from './ShareCategoryDialog';
 import ManageCategoryShares from './ManageCategoryShares';
 import eventEmitter, { emitCategoryDeleted, emitCategoryUpdated, emitTaskAdded , EVENTS } from '../../utils/eventEmitter';
+import { recurrenceToTaskFields, RecurrenceInput } from '../../services/recurringTaskService';
 import GoogleCalendarService from '../../services/googleCalendarService';
 import { useTranslation } from "react-i18next";
 
@@ -292,21 +293,44 @@ const Category: React.FC<CategoryProps> = ({
     setShowAddTask(true);
   };
 
-  const handleTaskAdded = (t, description, dueDate, priority) => {
-    const d = {
-      title: t,
+  // Il primo parametro si chiamava "t" e nascondeva la funzione di traduzione:
+  // t("categories.task.status") lanciava un TypeError e ogni task aggiunto dalla
+  // card della categoria falliva
+  const handleTaskAdded = (
+    taskTitle: string,
+    description: string,
+    dueDate: string,
+    priority: number,
+    recurrence?: RecurrenceInput,
+    durationMinutes?: number | null
+  ) => {
+    const d: any = {
+      title: taskTitle,
       description: description || "", // Assicurarsi che description non sia mai null
       end_time: dueDate,
       start_time: new Date().toISOString(),
       priority: priority,
       category_name: title,
-      status: t("categories.task.status"),
+      // Valore del server, non tradotto ("Pending" in inglese non è uno stato valido)
+      status: "In sospeso",
       user: ""  // Campo richiesto dal server
     };
+    if (categoryId) {
+      d.category_id = categoryId;
+    }
+    if (durationMinutes !== undefined && durationMinutes !== null) {
+      d.duration_minutes = durationMinutes;
+    }
+    if (recurrence) {
+      Object.assign(d, recurrenceToTaskFields(recurrence));
+    }
     console.log("Nuovo task:", d);
-    addTask(d).then((addedTask) => {
-      // Emetti un evento per notificare l'aggiunta di un nuovo task
-      emitTaskAdded(addedTask || d);
+    addTask(d).then((addedTask: any) => {
+      // Emetti un evento per notificare l'aggiunta di un nuovo task (i ricorrenti
+      // aggiornano le liste con RECURRING_TASKS_CHANGED, emesso da addTask)
+      if (!addedTask?.is_recurring) {
+        emitTaskAdded(addedTask || d);
+      }
 
       fetchTaskCount();
       setShowAddTask(false);
@@ -392,7 +416,9 @@ const Category: React.FC<CategoryProps> = ({
       <AddTask
         visible={showAddTask}
         onClose={() => setShowAddTask(false)}
-        onSave={(t, d, dueDate, p) => handleTaskAdded(t, d, dueDate, p)}
+        onSave={(taskTitle, d, dueDate, p, _categoryName, recurrence, durationMinutes) =>
+          handleTaskAdded(taskTitle, d, dueDate, p, recurrence, durationMinutes)
+        }
         categoryName={title}
       />
     </>

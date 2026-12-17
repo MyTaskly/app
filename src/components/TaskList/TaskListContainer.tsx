@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useLayoutEffect, useRef } from 'react';
 import { View, ScrollView, Alert, TouchableOpacity } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigation } from '@react-navigation/native';
@@ -12,7 +12,7 @@ import { FilterModal } from './FilterModal';
 import { filterTasksByDay } from './TaskUtils';
 import AddTask from '../Task/AddTask';
 import QuickVoiceAdd from '../BotChat/QuickVoiceAdd';
-import { recurringTaskService, RecurringTask, CreateRecurringTaskPayload } from '../../services/recurringTaskService';
+import { recurringTaskService, RecurringTask, buildRecurringTaskPayload } from '../../services/recurringTaskService';
 import { LoadingState, EmptyState } from '../UI/foundation';
 import { CompletedTasksButton } from './CompletedTasksButton';
 import { CompletedTasksModal } from './CompletedTasksModal';
@@ -186,6 +186,10 @@ export const TaskListContainer = ({
     fetchTasks();
   }, [categoryId, fetchTasks]);
 
+  // Ultima versione di fetchTasks per i listener registrati una volta sola
+  const fetchTasksRef = useRef(fetchTasks);
+  fetchTasksRef.current = fetchTasks;
+
   // Update global reference when tasks state changes
   useEffect(() => {
     globalTasksRef.tasks[categoryName] = tasks;
@@ -304,16 +308,24 @@ export const TaskListContainer = ({
       );
     };
 
+    // Task ricorrenti creati altrove (calendario, card della categoria): si
+    // ricarica la lista, che li prende da /tasks/recurring/
+    const handleRecurringChanged = () => {
+      fetchTasksRef.current();
+    };
+
     // Registra i listeners
     eventEmitter.on(EVENTS.TASK_ADDED, handleTaskAdded);
     eventEmitter.on(EVENTS.TASK_UPDATED, handleTaskUpdated);
     eventEmitter.on(EVENTS.TASK_DELETED, handleTaskDeleted);
+    eventEmitter.on(EVENTS.RECURRING_TASKS_CHANGED, handleRecurringChanged);
 
     return () => {
       // Rimuovi i listeners
       eventEmitter.off(EVENTS.TASK_ADDED, handleTaskAdded);
       eventEmitter.off(EVENTS.TASK_UPDATED, handleTaskUpdated);
       eventEmitter.off(EVENTS.TASK_DELETED, handleTaskDeleted);
+      eventEmitter.off(EVENTS.RECURRING_TASKS_CHANGED, handleRecurringChanged);
     };
   }, [categoryName, categoryId]);
 
@@ -379,20 +391,14 @@ export const TaskListContainer = ({
     try {
       if (recurrence) {
         // Task ricorrente → endpoint dedicato POST /tasks/recurring/
-        const catId = parseInt(categoryId as string) || null;
-        const payload: CreateRecurringTaskPayload = {
+        const payload = buildRecurringTaskPayload({
           title,
-          description: description || null,
-          start_time: dueDate ? new Date(dueDate).toISOString() : new Date().toISOString(),
-          priority: priorityString as any,
-          category_id: catId,
-          recurrence_pattern: recurrence.pattern,
-          interval: recurrence.interval || 1,
-          days_of_week: recurrence.days_of_week,
-          end_type: recurrence.end_type || 'never',
-          end_date: recurrence.end_date || null,
-          end_count: recurrence.end_count || null,
-        };
+          description,
+          dueDate,
+          priority: priorityString,
+          categoryId: parseInt(categoryId as string) || null,
+          recurrence,
+        });
         await recurringTaskService.createRecurringTask(payload);
         fetchTasks();
         return;

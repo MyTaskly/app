@@ -348,12 +348,34 @@ async function check_login() {
   }
 }
 
+// Il token si rinnova un po' prima della scadenza: una richiesta, uno stream
+// della chat o una connessione vocale partiti a pochi secondi dalla scadenza
+// arriverebbero al server con un token già scaduto.
+const TOKEN_REFRESH_MARGIN_SECONDS = 60;
+
+type RefreshResult = Awaited<ReturnType<typeof performTokenRefresh>>;
+
+// Refresh in corso, condiviso da chi lo chiede nel frattempo: all'avvio o al
+// ritorno in primo piano molte richieste partono insieme e ognuna faceva il
+// proprio refresh.
+let refreshInFlight: Promise<RefreshResult> | null = null;
+
 /**
- * Rinnova il token di accesso utilizzando il refresh token
+ * Rinnova il token di accesso utilizzando il refresh token.
+ * Le chiamate concorrenti condividono la stessa richiesta al server.
  *
  * @returns {Promise<Object>} - Un oggetto che contiene lo stato dell'operazione e i nuovi token
  */
-async function refreshToken() {
+function refreshToken(): Promise<RefreshResult> {
+  if (!refreshInFlight) {
+    refreshInFlight = performTokenRefresh().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
+
+async function performTokenRefresh() {
   try {
     const refreshToken = await AsyncStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN);
 
@@ -471,23 +493,32 @@ async function logout() {
   }
 }
 
+/**
+ * Restituisce un token di accesso valido, rinnovandolo se è scaduto o se
+ * scade entro TOKEN_REFRESH_MARGIN_SECONDS.
+ */
 export async function getValidToken(): Promise<string | null> {
   try {
     const loginStatus = await check_login();
-    if (!loginStatus.isAuthenticated) {
-      // Token scaduto, prova a fare il refresh
-      const refreshResult = await refreshToken();
-      if (!refreshResult.success || !refreshResult.bearerToken) {
-        return null;
-      }
+    const bearerToken = await AsyncStorage.getItem(STORAGE_KEYS.BEARER_TOKEN);
+    const stillValid = !!bearerToken && loginStatus.isAuthenticated;
+
+    if (stillValid && loginStatus.timeUntilExpiration > TOKEN_REFRESH_MARGIN_SECONDS) {
+      return bearerToken;
+    }
+
+    const refreshResult = await refreshToken();
+    if (refreshResult.success && refreshResult.bearerToken) {
       return refreshResult.bearerToken;
     }
-    // Token ancora valido, recupera quello esistente
-    const bearerToken = await AsyncStorage.getItem(STORAGE_KEYS.BEARER_TOKEN);
-    if (!bearerToken) {
-      return null;
+
+    // Refresh non riuscito (es. rete assente) con un token che vale ancora per
+    // pochi secondi: meglio usarlo, a meno che il refresh rifiutato non abbia
+    // chiuso la sessione
+    if (stillValid && (await AsyncStorage.getItem(STORAGE_KEYS.BEARER_TOKEN)) === bearerToken) {
+      return bearerToken;
     }
-    return bearerToken;
+    return null;
   } catch {
     return null;
   }
