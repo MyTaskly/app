@@ -89,62 +89,71 @@ const mapServerNoteToClientNote = (serverNote: ServerNote): Note => {
 //   };
 // };
 
-// Funzione per ottenere tutte le note dell'utente
+// Funzione per ottenere tutte le note dell'utente. Non lancia mai: in caso di
+// errore restituisce un array vuoto (usata dai widget della chat).
 export async function getNotes(): Promise<Note[]> {
   try {
-    const token = await getValidToken();
-    if (!token) {
-      return [];
-    }
-
-    const response = await axios.get(`/notes`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-    });
-    
-    // Mappiamo le note dal formato del server al formato dell'app
-    const serverNotes = response.data as ServerNote[];
-    
-    // Valida che la risposta sia un array
-    if (!Array.isArray(serverNotes)) {
-      console.error('[DEBUG] getNotes: Server response is not an array:', serverNotes);
-      return [];
-    }
-      // Mappa e filtra le note valide
-    const mappedNotes: Note[] = [];
-    for (const serverNote of serverNotes) {
-      try {
-        const clientNote = mapServerNoteToClientNote(serverNote);
-        
-        // Validazione aggiuntiva per assicurarsi che la nota sia valida prima di aggiungerla
-        if (clientNote && 
-            typeof clientNote === 'object' && 
-            typeof clientNote.id === 'string' && 
-            clientNote.id.length > 0 &&
-            typeof clientNote.text === 'string' &&
-            clientNote.position &&
-            typeof clientNote.position.x === 'number' &&
-            typeof clientNote.position.y === 'number' &&
-            isFinite(clientNote.position.x) &&
-            isFinite(clientNote.position.y)) {
-          mappedNotes.push(clientNote);
-        } else {
-          console.error('[DEBUG] getNotes: Invalid mapped note, skipping:', clientNote);
-        }
-      } catch (error) {
-        console.error('[DEBUG] getNotes: Failed to map server note:', serverNote, error);
-        // Continua con le altre note invece di fallire completamente
-      }
-    }
-    
-    console.log(`[DEBUG] getNotes: Successfully mapped ${mappedNotes.length} out of ${serverNotes.length} notes`);
-    return mappedNotes;
+    return await loadNotes();
   } catch (error) {
     console.error("Errore nel recupero delle note:", error);
     return [];
   }
+}
+
+// Come getNotes, ma lancia un errore se le note non si possono caricare: chi
+// mostra la lavagna deve poter distinguere "nessuna nota" da "rete assente",
+// altrimenti un refresh fallito svuota la schermata.
+export async function loadNotes(): Promise<Note[]> {
+  const token = await getValidToken();
+  if (!token) {
+    throw new Error("Utente non autenticato");
+  }
+
+  const response = await axios.get(`/notes`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+  });
+  
+  // Mappiamo le note dal formato del server al formato dell'app
+  const serverNotes = response.data as ServerNote[];
+  
+  // Valida che la risposta sia un array
+  if (!Array.isArray(serverNotes)) {
+    console.error('[DEBUG] loadNotes: Server response is not an array:', serverNotes);
+    throw new Error("Risposta del server non valida");
+  }
+
+  // Mappa e filtra le note valide
+  const mappedNotes: Note[] = [];
+  for (const serverNote of serverNotes) {
+    try {
+      const clientNote = mapServerNoteToClientNote(serverNote);
+      
+      // Validazione aggiuntiva per assicurarsi che la nota sia valida prima di aggiungerla
+      if (clientNote && 
+          typeof clientNote === 'object' && 
+          typeof clientNote.id === 'string' && 
+          clientNote.id.length > 0 &&
+          typeof clientNote.text === 'string' &&
+          clientNote.position &&
+          typeof clientNote.position.x === 'number' &&
+          typeof clientNote.position.y === 'number' &&
+          isFinite(clientNote.position.x) &&
+          isFinite(clientNote.position.y)) {
+        mappedNotes.push(clientNote);
+      } else {
+        console.error('[DEBUG] loadNotes: Invalid mapped note, skipping:', clientNote);
+      }
+    } catch (error) {
+      console.error('[DEBUG] loadNotes: Failed to map server note:', serverNote, error);
+      // Continua con le altre note invece di fallire completamente
+    }
+  }
+  
+  console.log(`[DEBUG] loadNotes: Successfully mapped ${mappedNotes.length} out of ${serverNotes.length} notes`);
+  return mappedNotes;
 }
 
 // Funzione per aggiungere una nuova nota
