@@ -16,7 +16,7 @@ interface CompletedTasksModalProps {
   visible: boolean;
   onClose: () => void;
   tasks: TaskType[];
-  renderTask: (item: TaskType, index: number) => JSX.Element;
+  renderTask: (item: TaskType, index: number) => React.JSX.Element;
   onDeleteAll: () => void;
 }
 

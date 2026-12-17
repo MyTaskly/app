@@ -163,7 +163,7 @@ export const NotesCanvas: React.FC = () => {
   const GridBackground: React.FC = useMemo(() => {
     const Grid = () => (
       <View
-        style={[StyleSheet.absoluteFillObject, {
+        style={[StyleSheet.absoluteFill, {
           backgroundColor: '#f9f9f9',
         }]}
       />

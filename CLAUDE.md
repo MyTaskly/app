@@ -86,12 +86,13 @@ src/
 - Change tracking for sync operations
 - Automatic cache invalidation on sync
 
-#### 5. **AI Chat & Voice** (`src/services/textBotService.ts`, `src/services/voiceBotService.ts`)
+#### 5. **AI Chat & Voice** (`src/services/textBotService.ts`, `src/services/voice/`)
 - La chat testuale è implementata in **`src/navigation/screens/Home.tsx`** (non esiste una schermata BotChat separata)
 - Server-Sent Events (SSE) streaming per risposte in tempo reale via `textBotService.ts`
 - Il tipo di modello (`'base'` | `'advanced'`) è salvato in AsyncStorage con chiave `'ai_model_tier'`
 - `AISettings.tsx` permette di selezionare il modello; `Home.tsx` lo rilegge via `useFocusEffect` a ogni focus
-- WebSocket support for voice interactions via `VoiceBotWebSocket` class in `voiceBotService.ts`
+- Chat vocale: `useVoiceChat` (`src/hooks/useVoiceChat.ts`) → `VoiceSession` (`src/services/voice/VoiceSession.ts`), protocollo WebSocket v2 descritto in `src/services/voice/voiceProtocol.ts` (audio PCM16 24 kHz in frame binari, interrupt con conferma, codici di chiusura 4001/4003/4029)
+- UI della chat vocale: `src/components/BotChat/VoiceChatModal.tsx`
 - Message validation and formatting utilities in `textBotService.ts`
 - Structured data extraction from AI responses
 
@@ -117,10 +118,11 @@ src/
 - **Google Calendar Sync** via `googleCalendarService.ts`
 - **Web Browser OAuth flow** for mobile Google login
 
-#### 10. **Voice & Audio** (`src/utils/audioUtils.ts`)
-- Custom Voice Activity Detection (VAD)
-- Real-time audio streaming
-- Microphone permissions handling via app.json
+#### 10. **Voice & Audio** (`src/services/voice/audioEngine.ts`)
+- `react-native-audio-api`: microfono in streaming con cancellazione dell'eco (iOS voice processing, Android `voiceCommunication`) e riproduzione senza pause con una coda di buffer
+- Half-duplex di default: il microfono non viene inviato mentre l'assistente parla (più un margine di 250 ms); l'utente interrompe toccando il pulsante di stop
+- Il VAD è lato server (OpenAI Realtime); il client non fa rilevamento della voce
+- `expo-audio` resta solo per la registrazione di QuickVoiceAdd
 
 ### Key Services Summary
 
@@ -129,7 +131,8 @@ src/
 | `taskService.ts` | Task CRUD operations | `getTasks()`, `addTask()`, `updateTask()`, `deleteTask()` |
 | `SyncManager.ts` | Offline sync queue | `sync()`, `addToQueue()`, `getSyncStatus()` |
 | `TaskCacheService.ts` | Local caching layer | `getCachedTasks()`, `updateCache()`, `clearCache()` |
-| `botservice.ts` | AI chat & voice | `sendMessageToBot()`, `VoiceBotWebSocket` |
+| `textBotService.ts` | AI chat (SSE) | `sendMessageToBot()` |
+| `voice/VoiceSession.ts` | Chat vocale (WebSocket) | `start()`, `stop()`, `interrupt()`, `sendText()` |
 | `authService.ts` | Authentication | `getValidToken()`, `updateAuthData()`, `checkAndRefreshAuth()` |
 | `googleSignInService.ts` | Google auth | `signInWithGoogle()`, `signOutFromGoogle()` |
 | `googleCalendarService.ts` | Calendar sync | `syncCalendar()`, `getCalendarEvents()` |
@@ -228,12 +231,14 @@ This enables true parallel development without merge conflicts or coordination o
 ## Expo-Specific Configuration
 
 ### Plugins (from app.json)
-- `expo-av`: Audio/video support
+- Expo SDK 58 (React Native 0.88, New Architecture e Hermes obbligatori)
+- `expo-audio`: registrazione per QuickVoiceAdd (riproduzione e registrazione in background disattivate)
+- `react-native-audio-api`: audio della chat vocale (niente servizi in foreground né background mode)
 - `expo-notifications`: Push notifications with adaptive icon
 - `expo-splash-screen`: Custom splash with dark mode support
 - `@react-native-google-signin/google-signin`: Google authentication
 - `expo-dev-client`: Development client for custom native code
-- `expo-router`: File-based routing (v5.1.7)
+- La navigazione è `@react-navigation` (expo-router non è usato)
 
 ### Android Permissions (app.json)
 ```json

@@ -80,7 +80,7 @@ const ThreeDayView: React.FC<ThreeDayViewProps> = ({
   onSwipeRight,
 }) => {
   const { t } = useTranslation();
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const swipeRef = useRef({ swiped: false });
   const panResponder = useRef(

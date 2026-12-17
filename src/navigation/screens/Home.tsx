@@ -76,7 +76,7 @@ const HomeScreen = () => {
   const micButtonAnim = useRef(new Animated.Value(1)).current;
   const chatHistorySlideIn = useRef(new Animated.Value(0)).current;
   const chatHistoryOpacity = useRef(new Animated.Value(0)).current;
-  const greetingInputRef = useRef<View>(null);
+  const greetingInputRef = useRef<React.ComponentRef<typeof View>>(null);
   const greetingShiftAnim = useRef(new Animated.Value(0)).current;
   // Mark component as mounted after initial render
   useEffect(() => {

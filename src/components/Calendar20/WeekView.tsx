@@ -85,7 +85,7 @@ const WeekView: React.FC<WeekViewProps> = ({
   onSwipeRight,
 }) => {
   const { t } = useTranslation();
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [hourHeight, setHourHeight] = useState(DEFAULT_HOUR_HEIGHT);
 
   // Pinch-to-zoom

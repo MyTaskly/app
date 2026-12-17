@@ -10,7 +10,7 @@ export interface TaskSectionProps {
   tasks: TaskType[];
   animatedHeight: Animated.Value;
   onToggle: () => void;
-  renderTask: (item: TaskType, index: number) => JSX.Element;
+  renderTask: (item: TaskType, index: number) => React.JSX.Element;
   emptyMessage?: string;
 }
 

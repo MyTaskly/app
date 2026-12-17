@@ -353,7 +353,7 @@ const styles = StyleSheet.create({
     color: colors.textTertiary,
   },
   expandedContent: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 10,

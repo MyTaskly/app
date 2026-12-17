@@ -20,7 +20,7 @@ const ChatInput: React.FC<ExtendedChatInputProps> = ({
   const [inputHeight, setInputHeight] = useState(44);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   // Helper per determinare il tipo di dispositivo
   const getDeviceType = () => {

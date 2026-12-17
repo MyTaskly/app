@@ -460,7 +460,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
   },
   voiceBackdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(18, 18, 18, 0.18)',
     zIndex: 180,
   },
