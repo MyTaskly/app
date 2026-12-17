@@ -1,7 +1,7 @@
 import { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { STORAGE_KEYS, API_ENDPOINTS } from '../constants/authConstants';
-import { refreshToken } from './authService';
+import { getValidToken, refreshToken } from './authService';
 import axios from './axiosInstance';
 import eventEmitter from '../utils/eventEmitter';
 
@@ -81,8 +81,10 @@ axios.interceptors.request.use(
     
     if (!isExcluded) {
       try {
-        // Per l'interceptor, controlliamo prima se abbiamo un token valido salvato
-        const savedToken = await AsyncStorage.getItem(STORAGE_KEYS.BEARER_TOKEN);
+        // Token valido, rinnovato prima della scadenza: prima si usava quello
+        // salvato anche se scaduto, e ogni richiesta dopo la scadenza prendeva
+        // un 401 prima del refresh
+        const savedToken = await getValidToken();
         if (savedToken) {
           // Assicurati che il token non contenga già "Bearer "
           const cleanToken = savedToken.startsWith('Bearer ') ? savedToken.substring(7) : savedToken;
