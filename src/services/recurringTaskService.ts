@@ -135,6 +135,16 @@ export function recurrenceToTaskFields(recurrence: RecurrenceInput) {
   };
 }
 
+// 422 di FastAPI con un errore sul campo timezone
+function isTimezoneRejection(error: any): boolean {
+  const detail = error?.response?.data?.detail;
+  return (
+    error?.response?.status === 422 &&
+    Array.isArray(detail) &&
+    detail.some((item: any) => Array.isArray(item?.loc) && item.loc.includes('timezone'))
+  );
+}
+
 // ── Service ────────────────────────────────────────────────────────────────
 
 class RecurringTaskService {
@@ -172,17 +182,30 @@ class RecurringTaskService {
       delete body.recurrence_pattern;
     }
     // Giorni e orari della serie si calcolano nel fuso in cui l'utente li ha scelti
+    let deviceTimezoneAdded = false;
     if (!payload.timezone) {
       const timezone = getDeviceTimezone();
       if (timezone) {
         body.timezone = timezone;
+        deviceTimezoneAdded = true;
       } else {
         delete body.timezone;
       }
     }
 
-    const response = await axiosInstance.post<RecurringTask>('/tasks/recurring/', body);
-    return response.data;
+    try {
+      const response = await axiosInstance.post<RecurringTask>('/tasks/recurring/', body);
+      return response.data;
+    } catch (error: any) {
+      // Un fuso del dispositivo che il server non riconosce non blocca la creazione:
+      // senza, il server usa quello dell'utente
+      if (!deviceTimezoneAdded || !isTimezoneRejection(error)) {
+        throw error;
+      }
+      const { timezone: _rejected, ...withoutTimezone } = body;
+      const response = await axiosInstance.post<RecurringTask>('/tasks/recurring/', withoutTimezone);
+      return response.data;
+    }
   }
 
   async updateRecurringTask(id: number, payload: UpdateRecurringTaskPayload): Promise<RecurringTask> {

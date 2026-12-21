@@ -34,7 +34,7 @@ jest.mock('../src/services/SyncManager', () => ({
 import tasksApi from '../src/services/axiosInterceptor';
 import recurringApi from '../src/services/axiosInstance';
 import { addTask } from '../src/services/taskService';
-import { buildRecurringTaskPayload } from '../src/services/recurringTaskService';
+import { buildRecurringTaskPayload, recurringTaskService } from '../src/services/recurringTaskService';
 import eventEmitter, { EVENTS } from '../src/utils/eventEmitter';
 
 const tasksPost = (tasksApi as unknown as { post: jest.Mock }).post;
@@ -144,6 +144,38 @@ describe('recurring task creation', () => {
     const body = recurringPost.mock.calls[0][1];
     expect(body).toMatchObject({ recurrence_pattern: 'monthly', day_of_month: 27, category_id: 7 });
     expect(body).not.toHaveProperty('timezone');
+  });
+
+  it('retries without the device timezone when the server does not know it', async () => {
+    mockTimezone.mockReturnValueOnce('GMT+05:30');
+    recurringPost
+      .mockRejectedValueOnce({
+        response: { status: 422, data: { detail: [{ loc: ['body', 'timezone'], msg: 'Value error' }] } },
+      })
+      .mockResolvedValueOnce({ data: { id: 44, title: 'Yoga' } });
+
+    const created = await recurringTaskService.createRecurringTask(
+      buildRecurringTaskPayload({ title: 'Yoga', recurrence: { pattern: 'daily' } })
+    );
+
+    expect(created.id).toBe(44);
+    expect(recurringPost).toHaveBeenCalledTimes(2);
+    expect(recurringPost.mock.calls[0][1]).toMatchObject({ timezone: 'GMT+05:30' });
+    expect(recurringPost.mock.calls[1][1]).not.toHaveProperty('timezone');
+  });
+
+  it('does not retry other validation errors', async () => {
+    const rejection = {
+      response: { status: 422, data: { detail: [{ loc: ['body', 'days_of_week'], msg: 'Value error' }] } },
+    };
+    recurringPost.mockRejectedValueOnce(rejection);
+
+    await expect(
+      recurringTaskService.createRecurringTask(
+        buildRecurringTaskPayload({ title: 'Yoga', recurrence: { pattern: 'daily' } })
+      )
+    ).rejects.toBe(rejection);
+    expect(recurringPost).toHaveBeenCalledTimes(1);
   });
 
   it('reports an invalid recurrence to the caller without creating anything', async () => {
