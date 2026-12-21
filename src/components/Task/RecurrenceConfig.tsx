@@ -9,9 +9,11 @@ import { styles } from "./TaskStyles";
 interface RecurrenceConfigProps {
   value: RecurrenceConfigType;
   onChange: (config: RecurrenceConfigType) => void;
+  /** Giorno del mese proposto passando a "mensile": quello della data di inizio. */
+  defaultDayOfMonth?: number;
 }
 
-export const RecurrenceConfig: React.FC<RecurrenceConfigProps> = ({ value, onChange }) => {
+export const RecurrenceConfig: React.FC<RecurrenceConfigProps> = ({ value, onChange, defaultDayOfMonth }) => {
   const { t } = useTranslation();
   const [isEndDatePickerVisible, setEndDatePickerVisible] = useState(false);
 
@@ -34,7 +36,8 @@ export const RecurrenceConfig: React.FC<RecurrenceConfigProps> = ({ value, onCha
     } else if (pattern === "monthly") {
       updates.days_of_week = undefined;
       if (!value.day_of_month) {
-        updates.day_of_month = 1; // Default to 1st day of month
+        // Il giorno della data di inizio (il server lo usa anche se manca)
+        updates.day_of_month = defaultDayOfMonth || 1;
       }
     }
 
@@ -96,7 +99,7 @@ export const RecurrenceConfig: React.FC<RecurrenceConfigProps> = ({ value, onCha
         <>
           <Text style={styles.inputLabel}>{t('recurring.dayOfMonth.label')}</Text>
           <NumberInput
-            value={value.day_of_month || 1}
+            value={value.day_of_month || defaultDayOfMonth || 1}
             onChange={(day_of_month) => updateConfig({ day_of_month })}
             min={1}
             max={31}

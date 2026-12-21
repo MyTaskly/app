@@ -119,6 +119,16 @@ const TaskEditModal = ({
     setShowTimePicker(true);
   };
 
+  // In modifica il tipo non cambia: task normali e ricorrenti hanno API diverse, e
+  // prima il salvataggio toglieva la scadenza senza creare la ripetizione (o
+  // ignorava la ripetizione tolta)
+  const wasRecurring = !!task?.is_recurring;
+  const explainTypeLocked = () =>
+    Alert.alert(
+      t("tasks.form.deadlineLabel"),
+      t(wasRecurring ? "tasks.form.recurringStaysRecurring" : "tasks.form.cannotBecomeRecurring")
+    );
+
   const handleSave = () => {
     if (!editedTask.title.trim()) {
       Alert.alert(t("tasks.form.errorTitle"), t("tasks.form.errors.titleRequired"));
@@ -197,6 +207,10 @@ const TaskEditModal = ({
                   deadlineType === 'simple' && editStyles.deadlineTypeButtonActive,
                 ]}
                 onPress={() => {
+                  if (wasRecurring) {
+                    explainTypeLocked();
+                    return;
+                  }
                   setDeadlineType(deadlineType === 'simple' ? 'none' : 'simple');
                   if (deadlineType === 'simple') {
                     setEditedTask({...editedTask, end_time: null});
@@ -222,12 +236,7 @@ const TaskEditModal = ({
                   editStyles.deadlineTypeButtonRight,
                   deadlineType === 'recurring' && editStyles.deadlineTypeButtonActive,
                 ]}
-                onPress={() => {
-                  setDeadlineType(deadlineType === 'recurring' ? 'none' : 'recurring');
-                  if (deadlineType === 'recurring') {
-                    setEditedTask({...editedTask, end_time: null});
-                  }
-                }}
+                onPress={explainTypeLocked}
               >
                 <Ionicons
                   name="repeat"
@@ -276,7 +285,11 @@ const TaskEditModal = ({
             {/* Ripetitività */}
             {deadlineType === 'recurring' && (
               <View style={editStyles.deadlineContent}>
-                <RecurrenceConfig value={recurrenceConfig} onChange={setRecurrenceConfig} />
+                <RecurrenceConfig
+                  value={recurrenceConfig}
+                  onChange={setRecurrenceConfig}
+                  defaultDayOfMonth={new Date(editedTask.start_time || Date.now()).getDate()}
+                />
               </View>
             )}
 

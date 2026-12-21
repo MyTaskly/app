@@ -463,9 +463,12 @@ const AddTask: React.FC<AddTaskProps> = ({
               </TouchableOpacity>
             </View>
 
-            {/* Scadenza semplice: date/time picker */}
-            {deadlineType === 'simple' && (
+            {/* Scadenza semplice e inizio della ripetitività: date/time picker */}
+            {(deadlineType === 'simple' || deadlineType === 'recurring') && (
               <View style={styles.deadlineContent}>
+                {deadlineType === 'recurring' && (
+                  <Text style={[styles.inputLabel, { marginTop: 0 }]}>{t("tasks.form.recurringStartLabel")}</Text>
+                )}
                 <View style={[styles.dateTimeContainer, { marginBottom: 0 }]}>
                   <TouchableOpacity
                     style={[styles.datePickerButton, styles.dateButton]}
@@ -530,6 +533,7 @@ const AddTask: React.FC<AddTaskProps> = ({
                 <RecurrenceConfig
                   value={recurrenceConfig}
                   onChange={setRecurrenceConfig}
+                  defaultDayOfMonth={(selectedDateTime ?? new Date()).getDate()}
                 />
               </View>
             )}
