@@ -4,6 +4,7 @@ import { STORAGE_KEYS, API_ENDPOINTS } from '../constants/authConstants';
 import { getValidToken, refreshToken } from './authService';
 import axios from './axiosInstance';
 import eventEmitter from '../utils/eventEmitter';
+import { sendDeviceTimezone } from './timezoneService';
 
 const API_SECRET_KEY = process.env.EXPO_PUBLIC_API_SECRET_KEY;
 
@@ -114,35 +115,13 @@ axios.interceptors.request.use(
 );
 
 /**
- * Funzione per ottenere il timezone del dispositivo
- */
-const getDeviceTimezone = (): string => {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone;
-  } catch (error) {
-    console.warn('[AXIOS] Errore nel recupero del timezone, utilizzo UTC come fallback:', error);
-    return 'UTC';
-  }
-};
-
-/**
- * Funzione per inviare il timezone al server dopo il login
+ * Invia il timezone del dispositivo al server dopo il login
  */
 const sendTimezoneToServer = async (bearerToken: string): Promise<void> => {
   try {
-    const timezone = getDeviceTimezone();
-    console.log('[AXIOS] Invio timezone al server:', timezone);
-    
-    await axios.post(API_ENDPOINTS.TIMEZONE, 
-      { timezone }, 
-      {
-        headers: {
-          'Authorization': `Bearer ${bearerToken.startsWith('Bearer ') ? bearerToken.substring(7) : bearerToken}`,
-          'Content-Type': 'application/json'
-        }
-      }
-    );
-    console.log('[AXIOS] Timezone inviato con successo al server');
+    if (await sendDeviceTimezone({ token: bearerToken })) {
+      console.log('[AXIOS] Timezone inviato con successo al server');
+    }
   } catch (error) {
     console.error('[AXIOS] Errore nell\'invio del timezone al server:', error);
     // Non blocchiamo il login se l'invio del timezone fallisce

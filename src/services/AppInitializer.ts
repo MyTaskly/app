@@ -5,6 +5,7 @@ import { getAllTasks, getCategories } from './taskService';
 import { initializeGoogleSignIn } from './googleSignInService';
 import { checkAndRefreshAuth } from './authService';
 import { registerForPushNotificationsAsync, sendTokenToBackend } from './notificationService';
+import { sendDeviceTimezone } from './timezoneService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { STORAGE_KEYS } from '../constants/authConstants';
 
@@ -109,6 +110,13 @@ class AppInitializer {
           console.error('[APP_INIT] ❌ Errore durante sync automatico token notifiche all\'avvio:', pushError);
         }
         // --- FINE: ALLINEAMENTO AUTOMATICO TOKEN NOTIFICHE PUSH ---
+
+        // Fuso orario: inviato al login, ma le versioni precedenti su Android
+        // mandavano "UTC" (Intl assente con JSC). Una volta per dispositivo,
+        // senza aspettare la risposta
+        sendDeviceTimezone({ onlyIfNeverSent: true }).catch(error =>
+          console.warn('[APP_INIT] Invio del fuso orario non riuscito:', error)
+        );
       }
 
       // 6. Inizializza pulizie periodiche
