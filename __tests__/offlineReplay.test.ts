@@ -26,6 +26,7 @@ jest.mock('../src/services/StorageManager', () => ({
   default: { getInstance: () => ({}) },
 }));
 jest.mock('../src/services/taskService', () => ({}));
+jest.mock('../src/utils/deviceTimezone', () => ({ getDeviceTimezone: () => 'Europe/Rome' }));
 
 import axios from '../src/services/axiosInstance';
 import SyncManager from '../src/services/SyncManager';
@@ -114,6 +115,13 @@ describe('SyncManager offline replay', () => {
         },
       },
       {
+        id: 'r3', type: 'CREATE', entityType: 'TASK', timestamp: 3,
+        data: {
+          title: 'Affitto', end_time: '2030-03-04T09:00:00.000Z', category_id: 1,
+          is_recurring: true, recurrence_pattern: 'monthly', recurrence_day_of_month: 27,
+        },
+      },
+      {
         id: 'r2', type: 'CREATE', entityType: 'TASK', timestamp: 2,
         data: { title: 'Senza giorni', is_recurring: true, recurrence: { pattern: 'weekly', interval: 1 } },
       },
@@ -123,8 +131,8 @@ describe('SyncManager offline replay', () => {
 
     await SyncManager.getInstance().flushOfflineChanges();
 
-    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
-    expect(mockedAxios.post).toHaveBeenCalledWith('/tasks/recurring/', {
+    expect(mockedAxios.post).toHaveBeenCalledTimes(2);
+    expect(mockedAxios.post).toHaveBeenNthCalledWith(1, '/tasks/recurring/', {
       title: 'Palestra',
       description: null,
       start_time: '2030-03-04T18:00:00.000Z',
@@ -136,6 +144,11 @@ describe('SyncManager offline replay', () => {
       end_type: 'never',
       end_date: null,
       end_count: null,
+      timezone: 'Europe/Rome',
+    });
+    // Formato con i campi recurrence_* (Task di taskService): il giorno del mese arriva al server
+    expect(mockedAxios.post.mock.calls[1][1]).toMatchObject({
+      title: 'Affitto', recurrence_pattern: 'monthly', day_of_month: 27, timezone: 'Europe/Rome',
     });
     // Coda vuota (la seconda, non valida, è scartata) e niente task temporaneo
     expect(await TaskCacheService.getInstance().getOfflineChanges()).toEqual([]);

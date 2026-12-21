@@ -209,6 +209,11 @@ const Task = ({
         recurrence_end_count: editedTaskData.recurrence_end_count,
       };
 
+      // Solo il valore conta: null e undefined, o gli stessi giorni in altro ordine, sono uguali
+      const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
+      const sameDays = (a?: number[] | null, b?: number[] | null) =>
+        [...(a ?? [])].sort((x, y) => x - y).join(',') === [...(b ?? [])].sort((x, y) => x - y).join(',');
+
       const hasChanged =
         task.title !== updatedTask.title ||
         task.description !== updatedTask.description ||
@@ -220,7 +225,13 @@ const Task = ({
         task.duration_minutes !== updatedTask.duration_minutes ||
         task.is_recurring !== updatedTask.is_recurring ||
         task.recurrence_pattern !== updatedTask.recurrence_pattern ||
-        task.recurrence_interval !== updatedTask.recurrence_interval;
+        task.recurrence_interval !== updatedTask.recurrence_interval ||
+        // Prima una modifica dei soli giorni o della fine della ricorrenza non veniva inviata
+        !sameDays(task.recurrence_days_of_week, updatedTask.recurrence_days_of_week) ||
+        !same(task.recurrence_day_of_month, updatedTask.recurrence_day_of_month) ||
+        !same(task.recurrence_end_type, updatedTask.recurrence_end_type) ||
+        !same(task.recurrence_end_date, updatedTask.recurrence_end_date) ||
+        !same(task.recurrence_end_count, updatedTask.recurrence_end_count);
       
       if (hasChanged) {
         console.log("Salvataggio modifiche per task:", updatedTask);

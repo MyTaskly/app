@@ -89,6 +89,8 @@ const CreateRecurringTaskModal: React.FC<Props> = ({ visible, taskId, onClose, o
   const [daysError, setDaysError] = useState('');
   const [showStartPicker, setShowStartPicker] = useState(false);
   const [showEndDatePicker, setShowEndDatePicker] = useState(false);
+  // In modifica, per un mensile: giorno di inizio e giorno del mese salvati
+  const [loadedMonthDay, setLoadedMonthDay] = useState<{ startDay: number; dayOfMonth: number } | null>(null);
 
   const isEditMode = taskId !== null;
 
@@ -121,6 +123,7 @@ const CreateRecurringTaskModal: React.FC<Props> = ({ visible, taskId, onClose, o
     setEndDate(null);
     setTitleError('');
     setDaysError('');
+    setLoadedMonthDay(null);
   };
 
   const loadExistingTask = async (id: number) => {
@@ -130,6 +133,11 @@ const CreateRecurringTaskModal: React.FC<Props> = ({ visible, taskId, onClose, o
       setTitle(task.title);
       setDescription(task.description ?? '');
       setStartTime(new Date(task.start_time));
+      setLoadedMonthDay(
+        task.recurrence_pattern === 'monthly' && task.day_of_month
+          ? { startDay: new Date(task.start_time).getDate(), dayOfMonth: task.day_of_month }
+          : null
+      );
       setPriority(task.priority);
       setCategoryId(task.category_id);
       setEndType(task.end_type);
@@ -203,6 +211,13 @@ const CreateRecurringTaskModal: React.FC<Props> = ({ visible, taskId, onClose, o
       base.interval = Number(interval) || 1;
       if (recurrencePattern === 'weekly') {
         base.days_of_week = daysOfWeek;
+      }
+      if (recurrencePattern === 'monthly') {
+        // Qui non c'è il selettore del giorno: il mese si ripete nel giorno della
+        // data di inizio. Un giorno scelto altrove resta finché la data non cambia
+        const startDay = startTime.getDate();
+        base.day_of_month =
+          loadedMonthDay && loadedMonthDay.startDay === startDay ? loadedMonthDay.dayOfMonth : startDay;
       }
     }
 

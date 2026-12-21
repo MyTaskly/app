@@ -1,4 +1,5 @@
 import axiosInstance from './axiosInstance';
+import { getDeviceTimezone } from '../utils/deviceTimezone';
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -18,6 +19,10 @@ export interface RecurringTask {
   recurrence_pattern: RecurrencePattern | null;
   interval: number;
   days_of_week: number[] | null;
+  /** Solo monthly: giorno del mese (1-31, nei mesi più corti l'ultimo giorno). */
+  day_of_month: number | null;
+  /** Fuso IANA in cui il server calcola giorni e orari; null nei task più vecchi (fuso dell'utente). */
+  timezone: string | null;
   end_type: EndType;
   end_date: string | null;
   end_count: number | null;
@@ -42,6 +47,9 @@ export interface CreateRecurringTaskPayload {
   recurrence_pattern?: RecurrencePattern;
   interval?: number;
   days_of_week?: number[];
+  day_of_month?: number | null;
+  /** Fuso IANA del task: se manca si usa quello del dispositivo. */
+  timezone?: string | null;
   end_type?: EndType;
   end_count?: number | null;
   end_date?: string | null;
@@ -58,6 +66,8 @@ export interface UpdateRecurringTaskPayload {
   recurrence_pattern?: RecurrencePattern | null;
   interval?: number;
   days_of_week?: number[] | null;
+  day_of_month?: number | null;
+  timezone?: string | null;
   end_type?: EndType;
   end_count?: number | null;
   end_date?: string | null;
@@ -79,8 +89,10 @@ export interface RecurrenceInput {
 }
 
 /**
- * Payload di POST /tasks/recurring/ dai campi del form di creazione: la prima
- * occorrenza è la scadenza scelta, o adesso se manca.
+ * Payload di POST /tasks/recurring/ dai campi del form di creazione: la serie parte
+ * dalla scadenza scelta (o da adesso se manca), alla stessa ora. La prima occorrenza
+ * è la prima che rispetta la ricorrenza: per il settimanale il primo dei giorni
+ * scelti, per il mensile il giorno del mese scelto (senza, quello della scadenza).
  */
 export function buildRecurringTaskPayload(input: {
   title: string;
@@ -100,6 +112,9 @@ export function buildRecurringTaskPayload(input: {
     recurrence_pattern: recurrence.pattern as RecurrencePattern,
     interval: recurrence.interval || 1,
     days_of_week: recurrence.days_of_week,
+    ...(recurrence.pattern === 'monthly' && recurrence.day_of_month
+      ? { day_of_month: recurrence.day_of_month }
+      : {}),
     end_type: (recurrence.end_type || 'never') as EndType,
     end_date: recurrence.end_date || null,
     end_count: recurrence.end_count || null,
@@ -118,6 +133,16 @@ export function recurrenceToTaskFields(recurrence: RecurrenceInput) {
     recurrence_end_date: recurrence.end_date || undefined,
     recurrence_end_count: recurrence.end_count || undefined,
   };
+}
+
+// 422 di FastAPI con un errore sul campo timezone
+function isTimezoneRejection(error: any): boolean {
+  const detail = error?.response?.data?.detail;
+  return (
+    error?.response?.status === 422 &&
+    Array.isArray(detail) &&
+    detail.some((item: any) => Array.isArray(item?.loc) && item.loc.includes('timezone'))
+  );
 }
 
 // ── Service ────────────────────────────────────────────────────────────────
@@ -156,9 +181,31 @@ class RecurringTaskService {
     if (payload.interval_minutes) {
       delete body.recurrence_pattern;
     }
+    // Giorni e orari della serie si calcolano nel fuso in cui l'utente li ha scelti
+    let deviceTimezoneAdded = false;
+    if (!payload.timezone) {
+      const timezone = getDeviceTimezone();
+      if (timezone) {
+        body.timezone = timezone;
+        deviceTimezoneAdded = true;
+      } else {
+        delete body.timezone;
+      }
+    }
 
-    const response = await axiosInstance.post<RecurringTask>('/tasks/recurring/', body);
-    return response.data;
+    try {
+      const response = await axiosInstance.post<RecurringTask>('/tasks/recurring/', body);
+      return response.data;
+    } catch (error: any) {
+      // Un fuso del dispositivo che il server non riconosce non blocca la creazione:
+      // senza, il server usa quello dell'utente
+      if (!deviceTimezoneAdded || !isTimezoneRejection(error)) {
+        throw error;
+      }
+      const { timezone: _rejected, ...withoutTimezone } = body;
+      const response = await axiosInstance.post<RecurringTask>('/tasks/recurring/', withoutTimezone);
+      return response.data;
+    }
   }
 
   async updateRecurringTask(id: number, payload: UpdateRecurringTaskPayload): Promise<RecurringTask> {
