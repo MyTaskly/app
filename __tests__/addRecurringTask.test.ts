@@ -24,6 +24,8 @@ jest.mock('../src/services/TaskCacheService', () => ({
   __esModule: true,
   default: { getInstance: () => mockCache },
 }));
+const mockTimezone = jest.fn(() => 'Europe/Rome' as string | null);
+jest.mock('../src/utils/deviceTimezone', () => ({ getDeviceTimezone: () => mockTimezone() }));
 jest.mock('../src/services/SyncManager', () => ({
   __esModule: true,
   default: { getInstance: () => ({ saveOfflineChange: jest.fn(), addSyncOperation: jest.fn() }) },
@@ -52,7 +54,7 @@ describe('recurring task creation', () => {
         dueDate: '2030-01-31T09:00:00.000Z',
         priority: 'Bassa',
         categoryId: 3,
-        recurrence: { pattern: 'monthly', interval: 2, end_type: 'after_count', end_count: 6 },
+        recurrence: { pattern: 'monthly', interval: 2, day_of_month: 20, end_type: 'after_count', end_count: 6 },
       })
     ).toEqual({
       title: 'Report',
@@ -63,6 +65,7 @@ describe('recurring task creation', () => {
       recurrence_pattern: 'monthly',
       interval: 2,
       days_of_week: undefined,
+      day_of_month: 20,
       end_type: 'after_count',
       end_date: null,
       end_count: 6,
@@ -100,6 +103,7 @@ describe('recurring task creation', () => {
       end_type: 'never',
       end_date: null,
       end_count: null,
+      timezone: 'Europe/Rome',
     });
     expect(tasksPost).not.toHaveBeenCalled();
     expect(mockCache.updateTaskInCache).not.toHaveBeenCalled();
@@ -108,6 +112,38 @@ describe('recurring task creation', () => {
     expect(result).toMatchObject({ recurring_task_id: 42, is_recurring: true, title: 'Palestra' });
     expect(result.id).toBeUndefined();
     expect(result.task_id).toBeUndefined();
+  });
+
+  it('sends the day of month only for monthly tasks', () => {
+    const payload = (pattern: string) =>
+      buildRecurringTaskPayload({
+        title: 'Affitto',
+        dueDate: '2030-01-08T09:00:00.000Z',
+        recurrence: { pattern, interval: 1, day_of_month: 27, days_of_week: [1] },
+      });
+
+    expect(payload('monthly')).toMatchObject({ recurrence_pattern: 'monthly', day_of_month: 27 });
+    expect(payload('weekly')).not.toHaveProperty('day_of_month');
+    expect(payload('daily')).not.toHaveProperty('day_of_month');
+  });
+
+  it('creates a monthly task on the chosen day, without a timezone when the device gives none', async () => {
+    mockTimezone.mockReturnValueOnce(null);
+    recurringPost.mockResolvedValue({ data: { id: 43, title: 'Affitto' } });
+
+    await addTask({
+      title: 'Affitto',
+      status: 'In sospeso',
+      category_id: 7,
+      end_time: '2030-01-08T09:00:00.000Z',
+      is_recurring: true,
+      recurrence_pattern: 'monthly',
+      recurrence_day_of_month: 27,
+    });
+
+    const body = recurringPost.mock.calls[0][1];
+    expect(body).toMatchObject({ recurrence_pattern: 'monthly', day_of_month: 27, category_id: 7 });
+    expect(body).not.toHaveProperty('timezone');
   });
 
   it('reports an invalid recurrence to the caller without creating anything', async () => {

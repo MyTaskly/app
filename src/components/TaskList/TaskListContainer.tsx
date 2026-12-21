@@ -140,6 +140,9 @@ export const TaskListContainer = ({
     recurrence_pattern: rt.recurrence_pattern ?? undefined,
     recurrence_interval: rt.interval,
     recurrence_days_of_week: rt.days_of_week ?? undefined,
+    // I mensili creati prima del giorno del mese sul server si ripetono nel giorno di inizio
+    recurrence_day_of_month:
+      rt.day_of_month ?? (rt.recurrence_pattern === 'monthly' ? new Date(rt.start_time).getDate() : undefined),
     recurrence_end_type: rt.end_type,
     recurrence_end_date: rt.end_date ?? undefined,
     recurrence_end_count: rt.end_count ?? undefined,
@@ -492,6 +495,9 @@ export const TaskListContainer = ({
           ...(updatedTaskData.recurrence_pattern ? { recurrence_pattern: updatedTaskData.recurrence_pattern as any } : {}),
           ...(updatedTaskData.recurrence_interval ? { interval: updatedTaskData.recurrence_interval } : {}),
           ...(updatedTaskData.recurrence_days_of_week ? { days_of_week: updatedTaskData.recurrence_days_of_week } : {}),
+          ...(updatedTaskData.recurrence_pattern === 'monthly' && updatedTaskData.recurrence_day_of_month
+            ? { day_of_month: updatedTaskData.recurrence_day_of_month }
+            : {}),
           ...(updatedTaskData.recurrence_end_type ? { end_type: updatedTaskData.recurrence_end_type as any } : {}),
           ...(updatedTaskData.recurrence_end_date ? { end_date: updatedTaskData.recurrence_end_date } : {}),
           ...(updatedTaskData.recurrence_end_count ? { end_count: updatedTaskData.recurrence_end_count } : {}),

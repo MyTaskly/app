@@ -44,7 +44,9 @@ const RecurringTaskCard: React.FC<RecurringTaskCardProps> = ({ task, onUpdate, o
     const labels: Record<string, string> = {
       daily: task.interval === 1 ? 'Ogni giorno' : `Ogni ${task.interval} giorni`,
       weekly: task.interval === 1 ? 'Ogni settimana' : `Ogni ${task.interval} settimane`,
-      monthly: task.interval === 1 ? 'Ogni mese' : `Ogni ${task.interval} mesi`,
+      monthly:
+        (task.interval === 1 ? 'Ogni mese' : `Ogni ${task.interval} mesi`) +
+        (task.day_of_month ? `, il giorno ${task.day_of_month}` : ''),
     };
     return labels[task.recurrence_pattern] ?? task.recurrence_pattern;
   };

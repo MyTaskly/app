@@ -849,6 +849,7 @@ async function addRecurringTask(task: Task) {
       pattern: task.recurrence_pattern,
       interval: task.recurrence_interval,
       days_of_week: task.recurrence_days_of_week,
+      day_of_month: task.recurrence_day_of_month,
       end_type: task.recurrence_end_type,
       end_date: task.recurrence_end_date,
       end_count: task.recurrence_end_count,

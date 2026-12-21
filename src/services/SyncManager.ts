@@ -350,6 +350,7 @@ class SyncManager {
           pattern,
           interval: recurrence.interval ?? data.recurrence_interval,
           days_of_week: daysOfWeek,
+          day_of_month: recurrence.day_of_month ?? data.recurrence_day_of_month,
           end_type: recurrence.end_type ?? data.recurrence_end_type,
           end_date: recurrence.end_date ?? data.recurrence_end_date,
           end_count: recurrence.end_count ?? data.recurrence_end_count,
